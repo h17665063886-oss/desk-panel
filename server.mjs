@@ -155,7 +155,9 @@ let artBlurUri = '';   // 主界面用的「模糊封面」小图：在 Mac 侧�
 const lyricsCache = { key: '', text: '', lines: [], kind: 'none' };
 const OSA = '/usr/bin/osascript';
 const SIPS = '/usr/bin/sips';
-const FFMPEG = '/opt/homebrew/bin/ffmpeg';
+const FFMPEG = process.env.FFMPEG
+  || ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'].find((p) => fs.existsSync(p))
+  || 'ffmpeg';
 let musicArtKey = '';
 let musicDbg = '';
 let kgDbg = '';

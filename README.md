@@ -13,6 +13,49 @@
 | --- | --- | --- |
 | ![横屏](preview/landscape.png) | ![竖屏](preview/portrait.png) | ![控制页](preview/control-portrait.png) |
 
+## 安装包（v1.0.0）
+
+可在 [GitHub Releases](https://github.com/h17665063886-oss/desk-panel/releases/latest) 或仓库 `dist/` 下载：
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg` | 自带 Node v24.21.0、Mac 服务端、同步桥、重签提醒与 LaunchAgent，约 38 MB |
+| iPhone（iOS 17+） | `AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa` | 未签名 Release 包，约 710 KB；不含证书、描述文件或设备 UDID |
+
+校验值在 `dist/SHA256SUMS.txt`；两个包都由 `packaging/` 下的脚本构建，可自行重打。
+
+### 电脑（Mac）安装
+
+1. 下载 `.pkg` 并双击安装。安装包未做 Developer ID 公证，若被 Gatekeeper 拦住，请右键 →「打开」，或在终端执行：
+
+   ```bash
+   sudo installer -pkg AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg -target /
+   ```
+
+2. 文件会装到 `/Applications/AXIOM DeskPanel/`；两个 LaunchAgent 写入当前登录用户的 `~/Library/LaunchAgents/`，服务随登录自动启动，面板在 `http://127.0.0.1:8787`。
+3. 安装包版本从 `~/Library/Application Support/deskpanel/.udid` 读取 iPhone UDID（见下一节）。
+4. 电脑要求：Apple Silicon Mac，并安装 Xcode（`xcrun devicectl` 用于数据线通信）。封面模糊与内嵌封面抽取需要 `ffmpeg`（`/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 或 PATH 中），缺失时只影响这部分。
+5. 若机器上已有指向源码目录的手动 LaunchAgent，安装包会保留旧服务、不覆盖它。要切换到安装包版本，请先移除旧的 LaunchAgent，再重新运行安装包。
+6. 卸载：
+
+   ```bash
+   launchctl bootout gui/$(id -u)/com.juzhi.deskpanel.server 2>/dev/null
+   launchctl bootout gui/$(id -u)/com.juzhi.deskpanel.resign 2>/dev/null
+   rm -f ~/Library/LaunchAgents/com.juzhi.deskpanel.server.plist ~/Library/LaunchAgents/com.juzhi.deskpanel.resign.plist
+   sudo rm -rf "/Applications/AXIOM DeskPanel"
+   ```
+
+   `~/Library/Application Support/deskpanel` 里是你的 UDID 配置，可按需保留或删除。
+
+### 手机（iPhone）安装
+
+上传的 IPA **未签名**，不能直接安装；它不包含任何 Apple ID、证书或设备 UDID，需要用自己的 Apple ID 重签：
+
+- 在 Xcode 中打开 `ios/DeskPanel.xcodeproj`，选择自己的 Team，连接 iPhone 后按 ⌘R（会自动签名并安装）；或
+- 用 Sideloadly / AltStore 等自签工具导入 `AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa`，用你的 Apple ID 签名安装。
+
+免费 Personal Team 签出的 App 每 7 天过期，需要重签；这与 IPA 文件本身无关。安装后若提示「不受信任」，到手机 设置 → 通用 → VPN 与设备管理 中信任你的开发者证书。
+
 ## 数据是怎么走的
 
 ```
@@ -62,11 +105,19 @@ desk-panel/
 
 ## 〇、首次克隆后：配置设备 UDID
 
-设备 UDID 不写进仓库。把当前 iPhone 的 UDID 写进项目根目录的 `.udid`（一行，已被 `.gitignore` 忽略）：
+设备 UDID 不写进仓库。源码运行时把当前 iPhone 的 UDID 写进项目根目录的 `.udid`（一行，已被 `.gitignore` 忽略）；安装包版本则写到 `~/Library/Application Support/deskpanel/.udid`：
 
 ```bash
 xcrun devicectl list devices          # 找到你的 iPhone，抄下 Identifier
 printf '%s\n' '<UDID>' > .udid
+```
+
+安装包版本配置后重启服务生效：
+
+```bash
+mkdir -p "$HOME/Library/Application Support/deskpanel"
+printf '%s\n' '<UDID>' > "$HOME/Library/Application Support/deskpanel/.udid"
+launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server
 ```
 
 也可以用环境变量 `UDID=...` 覆盖（同步桥、`install.sh`、`resign.sh` 都支持）。

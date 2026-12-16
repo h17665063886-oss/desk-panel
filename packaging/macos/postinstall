@@ -1,0 +1,130 @@
+#!/bin/bash
+# AXIOM 桌搭监控台 · macOS 安装包 postinstall
+# 以 root 运行：仅为当前登录的图形用户写入 LaunchAgent，不碰 /Library/LaunchAgents。
+set -u
+
+APP_PATH="/Applications/AXIOM DeskPanel"
+PANEL_PORT="8787"
+
+CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
+if [ -z "$CONSOLE_USER" ] || [ "$CONSOLE_USER" = "root" ] || [ "$CONSOLE_USER" = "loginwindow" ]; then
+  echo "AXIOM: 当前没有登录的图形用户，已安装应用文件；下次登录后请手动启动服务（见 README）。"
+  exit 0
+fi
+
+CONSOLE_UID="$(/usr/bin/id -u "$CONSOLE_USER" 2>/dev/null || true)"
+if [ -z "$CONSOLE_UID" ] || [ "$CONSOLE_UID" = "0" ]; then
+  echo "AXIOM: 无法确定登录用户，已安装应用文件；请手动配置 LaunchAgent。"
+  exit 0
+fi
+
+HOME_DIR="$(/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')"
+HOME_DIR="${HOME_DIR:-/Users/$CONSOLE_USER}"
+LA_DIR="$HOME_DIR/Library/LaunchAgents"
+CFG_DIR="$HOME_DIR/Library/Application Support/deskpanel"
+LABELS="com.juzhi.deskpanel.server com.juzhi.deskpanel.resign"
+
+# 已有手动安装的 LaunchAgent 时保持原样，不在同一用户的 launchd 域里制造同名冲突。
+FOREIGN=0
+for label in $LABELS; do
+  f="$LA_DIR/$label.plist"
+  if [ -f "$f" ] && ! /usr/bin/grep -q "$APP_PATH/" "$f"; then
+    FOREIGN=1
+  fi
+done
+if [ "$FOREIGN" = "1" ]; then
+  echo "AXIOM: 检测到已存在的手动安装服务（LaunchAgent 未指向 $APP_PATH）。"
+  echo "AXIOM: 保留现有服务不动；应用文件已复制到 $APP_PATH。若要切换到安装包版本，"
+  echo "AXIOM: 请先卸载旧的手动 LaunchAgent，再重新运行本安装包。"
+  exit 0
+fi
+
+/bin/mkdir -p "$LA_DIR" "$CFG_DIR"
+/usr/sbin/chown "$CONSOLE_USER" "$LA_DIR" "$CFG_DIR" 2>/dev/null || true
+
+/bin/cat > "$LA_DIR/com.juzhi.deskpanel.server.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.juzhi.deskpanel.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-s</string>
+    <string>/Applications/AXIOM DeskPanel/node</string>
+    <string>/Applications/AXIOM DeskPanel/server.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AUTO_REBOOT</key>
+    <string>0</string>
+    <key>INTERVAL</key>
+    <string>1000</string>
+    <key>PANEL_PORT</key>
+    <string>8787</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/Applications/AXIOM DeskPanel</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/deskpanel-server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/deskpanel-server.err.log</string>
+</dict>
+</plist>
+PLIST
+
+/bin/cat > "$LA_DIR/com.juzhi.deskpanel.resign.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.juzhi.deskpanel.resign</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Applications/AXIOM DeskPanel/tools/resign-reminder.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>12</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/deskpanel-resign-reminder.out</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/deskpanel-resign-reminder.err</string>
+</dict>
+</plist>
+PLIST
+
+/usr/sbin/chown "$CONSOLE_USER" "$LA_DIR/com.juzhi.deskpanel.server.plist" "$LA_DIR/com.juzhi.deskpanel.resign.plist"
+/bin/chmod 644 "$LA_DIR/com.juzhi.deskpanel.server.plist" "$LA_DIR/com.juzhi.deskpanel.resign.plist"
+
+for label in $LABELS; do
+  plist="$LA_DIR/$label.plist"
+  /bin/launchctl bootout "gui/$CONSOLE_UID/$label" >/dev/null 2>&1 || true
+  /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootstrap "gui/$CONSOLE_UID" "$plist" >/dev/null 2>&1 || true
+  /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl enable "gui/$CONSOLE_UID/$label" >/dev/null 2>&1 || true
+  /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl kickstart -k "gui/$CONSOLE_UID/$label" >/dev/null 2>&1 || true
+done
+
+echo "AXIOM: 应用已安装到 $APP_PATH，LaunchAgent 已写入 $LA_DIR。"
+echo "AXIOM: 请把 iPhone 的 UDID 写入 $CFG_DIR/.udid，然后执行："
+echo "AXIOM: launchctl kickstart -k gui/$CONSOLE_UID/com.juzhi.deskpanel.server"
+echo "AXIOM: 打开 http://127.0.0.1:$PANEL_PORT 验证面板。"
+exit 0

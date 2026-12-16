@@ -22,12 +22,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 安装包版本里应用目录由 root 拥有，配置放在用户可写的 Application Support 下。
+const APP_SUPPORT_UDID = path.join(os.homedir(), 'Library', 'Application Support', 'deskpanel', '.udid');
 function readLocalUdId() {
-  try { return fs.readFileSync(path.join(ROOT_DIR, '.udid'), 'utf8').trim(); } catch { return ''; }
+  for (const file of [path.join(ROOT_DIR, '.udid'), APP_SUPPORT_UDID]) {
+    try {
+      const value = fs.readFileSync(file, 'utf8').trim();
+      if (value) return value;
+    } catch { /* 尝试下一个位置 */ }
+  }
+  return '';
 }
 
 export function startSync(opts = {}) {
   const UDID = opts.udid || process.env.UDID || readLocalUdId();
+  if (!UDID) {
+    console.log('[' + stamp() + '] 未配置 iPhone UDID，同步桥暂不启动。写入 ~/Library/Application Support/deskpanel/.udid（或项目根目录 .udid）后重启服务。');
+    return;
+  }
   const BUNDLE = opts.bundle || process.env.BUNDLE || 'com.juzhi.deskpanel';
   const BASE = opts.base || process.env.BASE || 'http://127.0.0.1:8787';
   // 节奏：1 秒一次（原来是 0.9 秒，还额外每轮两次 devicectl，太重）。

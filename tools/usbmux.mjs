@@ -1,11 +1,19 @@
 import net from 'node:net';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const APP_SUPPORT_UDID = path.join(os.homedir(), 'Library', 'Application Support', 'deskpanel', '.udid');
 function readLocalUdId() {
-  try { return fs.readFileSync(path.join(ROOT_DIR, '.udid'), 'utf8').trim(); } catch { return ''; }
+  for (const file of [path.join(ROOT_DIR, '.udid'), APP_SUPPORT_UDID]) {
+    try {
+      const value = fs.readFileSync(file, 'utf8').trim();
+      if (value) return value;
+    } catch { /* 尝试下一个位置 */ }
+  }
+  return '';
 }
 
 const SOCK = '/var/run/usbmuxd';
