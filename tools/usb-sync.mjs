@@ -158,7 +158,7 @@ export function startSync(opts = {}) {
   // 「通道卡死」的计数，否则会误触发自动重启。
   function looksOffline(msg) {
     if (/Command timeout/i.test(msg || '')) return false;   // 超时 = 拥堵，不是离线
-    return /CurrentlyAssertableStates|Unable to find|not found|No device|no devices|Unavailable|unavailable|not connected/i.test(msg || '');
+    return /CurrentlyAssertableStates|Unable to find|not found|No device|no devices|Unavailable|unavailable|not connected|not currently reachable|CoreDeviceError error 1011/i.test(msg || '');
   }
 
   // 只允许一个同步循环。历史上遗留的独立 usb-sync 进程会和主进程抢同一个

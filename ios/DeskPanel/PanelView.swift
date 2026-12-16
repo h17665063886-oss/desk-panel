@@ -84,6 +84,8 @@ struct Stats: Decodable {
     var host: String? = nil
     var ip: String? = nil
     var port: Int? = nil
+    /// 服务端生成快照的毫秒时间戳，用于判断数据线 state.json 是否还在更新
+    var now: Double? = nil
     var resign: ResignInfo? = nil
     // 以下为新增字段（旧版 Mac 服务没有这些键时全部nil，页面自动隐藏）
     var macModel: String? = nil
@@ -374,7 +376,7 @@ final class PanelStore: ObservableObject {
         guard connMode == .usb else { return }
         writeDeviceIfNeeded()
 
-        if let s: Stats = read("state.json", as: Stats.self) {
+        if let s: Stats = read("state.json", as: Stats.self), usbStateIsFresh(s) {
             stats = s
             connected = true
             if let m = s.media { applyMedia(m) }
@@ -383,8 +385,12 @@ final class PanelStore: ObservableObject {
                 lastMediaArt = a
                 artwork = Self.decodeImage(a)
             }
-        } else if let m: MediaInfo = read("media.json", as: MediaInfo.self) {
-            applyMedia(m)
+        } else {
+            if let m: MediaInfo = read("media.json", as: MediaInfo.self) { applyMedia(m) }
+            let stateURL = docs.appendingPathComponent("state.json")
+            let exists = FileManager.default.fileExists(atPath: stateURL.path)
+            // 文件在、但刚好被重写导致这一拍解析失败时，保留上一拍状态，避免 0.5 秒闪红。
+            if !exists || !usbStateIsFresh(nil) { connected = false }
         }
 
         let mediaURL = docs.appendingPathComponent("media.json")
@@ -416,9 +422,21 @@ final class PanelStore: ObservableObject {
             covers = next
         }
 
-        if !FileManager.default.fileExists(atPath: docs.appendingPathComponent("state.json").path) {
-            connected = false
+    }
+
+    /// 数据线模式的心跳：state.json 超过 12 秒没有更新就视为未连接电脑。
+    /// 优先看手机端文件修改时间，旧版服务端没有 now 字段时也能工作；再看服务端时间戳兜底。
+    private func usbStateIsFresh(_ s: Stats?, now: Date = Date()) -> Bool {
+        let stateURL = docs.appendingPathComponent("state.json")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: stateURL.path),
+           let modified = attrs[.modificationDate] as? Date,
+           abs(now.timeIntervalSince(modified)) <= 12 {
+            return true
         }
+        if let ms = s?.now, ms > 0 {
+            return abs(now.timeIntervalSince1970 - ms / 1000) <= 12
+        }
+        return false
     }
 
     /// 缓存本机快照 5 秒：USB tick 每 0.5 秒跑一次，不需要每次都 sysctl + 读设备名。
@@ -2260,15 +2278,18 @@ struct QuickAppPicker: View {
     }
 
     private func toggle(_ bid: String) {
-        if let i = picked.firstIndex(of: bid) {
-            picked.remove(at: i)
+        var next = picked
+        if let i = next.firstIndex(of: bid) {
+            next.remove(at: i)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } else if picked.count < maxCount {
-            picked.append(bid)
+        } else if next.count < maxCount {
+            next.append(bid)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
         }
+        picked = next
     }
 }
 

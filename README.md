@@ -94,7 +94,7 @@ iPhone App 容器 Documents/                          iPhone 原生界面（Swif
   cmd.json       控制指令（仅 USB 模式写入；LAN 模式直接 POST /cmd）
 ```
 
-- **USB（数据线）模式**：App 每 0.5 秒看一次 `Documents/` 里文件的修改时间，变了才重绘；控制指令写成 `cmd.json`，由数据线同步桥取走执行（约 0.3–0.5 秒/次）。
+- **USB（数据线）模式**：App 每 0.5 秒读一次 `Documents/` 里的 `state.json`；超过 12 秒没收到 Mac 的新数据（按文件修改时间或 `state.now`）就把状态胶囊切为红点 +「未连接」。控制指令写成 `cmd.json`，由数据线同步桥取走执行（约 0.3–0.5 秒/次）。
 - **同一网络模式**：在 App 点左上角状态胶囊（如“数据线”）打开「连接设置」，选 **同一网络**，填 Mac 的 IP（端口固定 8787）和访问令牌，保存即切换。App 每秒用 URLSession 轮询 `/api/stats`、`/api/controls`、`/api/media`、`/api/cover` 等接口直接更新原生界面；控制指令 POST `/cmd`，**不会同时写 `cmd.json`**，避免两条通道重复执行。LAN 模式下不会再写 `device.json`，而是 POST `/api/device` 登记手机型号。
 - **Mac 端默认不开放局域网**：`server.mjs` 默认只绑定 `127.0.0.1:8787`；只有显式设 `PANEL_BIND=0.0.0.0` 才监听局域网。设置了 `PANEL_TOKEN` 后，除 `/healthz` 外所有页面、API 和 `/cmd` 都必须带 `?token=xxx` 或请求头 `x-axiom-token: xxx`，否则返回 401。
 - 型号互报：Mac 在 `/api/stats` 里提供 `macModel`/`macModelName`/`lanIp`/`phone`；手机通过 `device.json`（USB）或 `POST /api/device`（LAN）上报型号。iPhone 型号由 `sysctl hw.machine` + 型号映射得到（未知标识回退原始标识）；Mac 型号由 `system_profiler SPHardwareDataType`（回退 `hw.model`）缓存得到。
@@ -256,8 +256,8 @@ desk-panel/lyrics/夜空中最亮的星 - 逃跑计划.lrc   ← 同名两首时
 
 ## 四、常见问题
 
-**手机顶部横幅「未连接」**
-数据线模式：数据线松了 / 手机锁屏输密码后中断 / Mac 睡眠。iOS 解锁后会自动恢复；睡眠唤醒后等 2–3 秒。同一网络模式：检查手机与 Mac 是否在同一个 Wi-Fi、Mac IP/令牌是否填对、Mac 服务是否已用 `PANEL_BIND=0.0.0.0` 重启。
+**手机状态胶囊显示「未连接」**
+数据线模式：数据线松了 / 手机锁屏输密码后中断 / Mac 睡眠 —— `state.json` 超过 12 秒没有更新就会自动变为红点 +「未连接」，恢复连接后自动变回「数据线」；iOS 解锁后会自动恢复，睡眠唤醒后等 2–3 秒。同一网络模式：检查手机与 Mac 是否在同一个 Wi-Fi、Mac IP/令牌是否填对、Mac 服务是否已用 `PANEL_BIND=0.0.0.0` 重启；连续请求失败后同样显示「未连接」。
 
 **同一网络模式连不上（或设置里没有反应）**
 1. Mac 端默认只监听 `127.0.0.1`。用菜单栏 App 自管服务时，打开“允许同一网络连接（iPhone 直连）”会自动按 `PANEL_BIND=0.0.0.0` 和 `PANEL_TOKEN=<令牌>` 重启；若服务由 LaunchAgent 管理（含手工 plist / 旧 pkg），需手动在这份 plist 的 `EnvironmentVariables` 加入：
