@@ -1,0 +1,1682 @@
+import SwiftUI
+import UIKit
+import Combine
+
+// MARK: - 数据模型
+
+struct MemInfo: Decodable { var used: Double?; var total: Double?; var pct: Double? }
+struct DiskInfo: Decodable { var total: Double?; var used: Double?; var avail: Double?; var pct: Double? }
+struct NetInfo: Decodable { var rx: Double?; var tx: Double? }
+struct BattInfo: Decodable { var pct: Double?; var status: String?; var ac: Bool? }
+struct CtlVals: Decodable { var volume: Double?; var muted: Bool?; var brightness: Double?; var ok: Bool? }
+struct CtlInfo: Decodable {
+    var rev: Int?
+    var vals: CtlVals?
+    var volume: Double? { vals?.volume }
+    var muted: Bool? { vals?.muted }
+    var brightness: Double? { vals?.brightness }
+    var ok: Bool? { vals?.ok }
+}
+
+enum UI {
+    /// 屏幕真实横竖屏（避免在 TabView 里被错误的 proposal 误导）
+    static var forcedLandscape: Bool {
+        ProcessInfo.processInfo.arguments.contains("--force-landscape")
+    }
+    static var landscape: Bool {
+        if forcedLandscape { return true }
+        if let sc = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            let b = sc.screen.bounds
+            if b.width > 1, b.height > 1 { return b.width > b.height }
+        }
+        let b = UIScreen.main.bounds
+        return b.width > b.height
+    }
+    static var size: CGSize {
+        if let w = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+            let b = w.bounds.size
+            if b.width > 1, b.height > 1 { return b }
+        }
+        return UIScreen.main.bounds.size
+    }
+    /// 刘海 / 圆角安全区。根视图 ignoresSafeArea 后 SwiftUI 的 insets 会归零，
+    /// 这里直接读窗口的真实安全区；拿不到时按 iPhone 横屏兜底。
+    static var insets: UIEdgeInsets {
+        if let w = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+            let i = w.safeAreaInsets
+            if i.left + i.right + i.top + i.bottom > 1 { return i }
+        }
+        return landscape ? UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47) : .zero
+    }
+}
+
+struct MediaInfo: Decodable {
+    var playing: Bool? = false
+    var title: String? = nil
+    var artist: String? = nil
+    var album: String? = nil
+    var dur: Double? = 0
+    var pos: Double? = 0
+    var art: String? = nil
+    var lyrics: String? = nil
+    /// music / kugou / mediaremote；旧版 state.json 没有这个字段
+    var src: String? = nil
+    var pname: String? = nil
+}
+
+struct Stats: Decodable {
+    var cpu: Double? = nil
+    var cpuHist: [Double]? = nil
+    var mem: MemInfo? = nil
+    var disk: DiskInfo? = nil
+    var net: NetInfo? = nil
+    var netHist: [Double]? = nil
+    var battery: BattInfo? = nil
+    var media: MediaInfo? = nil
+    var ctl: CtlInfo? = nil
+    var chip: String? = nil
+    var osver: String? = nil
+    var uptime: Double? = nil
+    var load: [Double]? = nil
+    var host: String? = nil
+    var ip: String? = nil
+    var port: Int? = nil
+    var resign: ResignInfo? = nil
+}
+
+struct ResignInfo: Decodable { var ok: Bool?; var daysLeft: Int? }
+
+struct AppItem: Decodable, Identifiable {
+    var bid: String
+    var name: String
+    var id: String { bid }
+}
+
+struct AppsFile: Decodable { var rev: Int?; var apps: [AppItem]? }
+
+struct IconsFile: Decodable { var rev: Int?; var icons: [String: String]? }
+
+struct Track: Decodable, Identifiable {
+    var pid: String
+    var name: String
+    var artist: String? = nil
+    var album: String? = nil
+    var dur: Double? = nil
+    var id: String { pid }
+}
+
+struct PlaylistCur: Decodable { var pid: String? = nil; var index: Int? = nil }
+
+struct Playlist: Decodable {
+    var rev: Int? = nil
+    var name: String? = nil
+    var at: Double? = nil
+    var cur: PlaylistCur? = nil
+    var shuffle: Bool? = nil
+    var repeatMode: String? = nil
+    var tracks: [Track]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case rev, name, at, cur, shuffle, tracks
+        case repeatMode = "repeat"
+    }
+}
+
+struct CoversFile: Decodable {
+    var rev: Int? = nil
+    var covers: [String: String]? = nil
+}
+
+// MARK: - Store：每 0.5 秒读一次 App 容器里的 JSON
+
+@MainActor
+final class PanelStore: ObservableObject {
+    @Published var stats: Stats?
+    @Published var media: MediaInfo?
+    @Published var apps: [AppItem] = []
+    @Published var icons: [String: UIImage] = [:]
+    @Published var controls: CtlInfo?
+    @Published var playlist: Playlist?
+    @Published var covers: [String: UIImage] = [:]
+    @Published var connected: Bool = false
+    @Published var artwork: UIImage?
+
+    private var timer: Timer?
+    private var lastArtKey = ""
+    private var lastCoversRev = -1
+    private var mediaFileStamp: Date?
+    private var lastMediaArt = ""
+
+    private var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    func start() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        tick()
+    }
+
+    private func read<T: Decodable>(_ name: String, as _: T.Type) -> T? {                
+        let url = docs.appendingPathComponent(name)
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: d)
+    }
+
+    private func tick() {
+        if let s: Stats = read("state.json", as: Stats.self) {
+            stats = s
+            connected = true
+            if let m = s.media { applyMedia(m) }
+            if let c = s.ctl { controls = c }
+            if let a = s.media?.art, !a.isEmpty, a != lastMediaArt {
+                lastMediaArt = a
+                artwork = Self.decodeImage(a)
+            }
+        } else if let m: MediaInfo = read("media.json", as: MediaInfo.self) {
+            applyMedia(m)
+        }
+
+        let mediaURL = docs.appendingPathComponent("media.json")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: mediaURL.path),
+           let md = attrs[.modificationDate] as? Date,
+           mediaFileStamp != md {
+            mediaFileStamp = md
+            if let m: MediaInfo = read("media.json", as: MediaInfo.self) { applyMedia(m) }
+        }
+
+        if let f: AppsFile = read("apps.json", as: AppsFile.self), let list = f.apps, apps.count != list.count {
+            apps = list
+        }
+        if let f: IconsFile = read("icons.json", as: IconsFile.self), let map = f.icons, icons.count != map.count {
+            var out: [String: UIImage] = [:]
+            for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
+            icons = out
+        }
+        if let p: Playlist = read("playlist.json", as: Playlist.self) { playlist = p }
+        if let c: CtlInfo = read("controls.json", as: CtlInfo.self) { controls = c }
+        if let cv: CoversFile = read("covers.json", as: CoversFile.self),
+           let map = cv.covers, (cv.rev ?? 0) != lastCoversRev {
+            lastCoversRev = cv.rev ?? 0
+            var next: [String: UIImage] = [:]
+            for (pid, uri) in map {
+                if let old = covers[pid] { next[pid] = old }
+                else if let img = Self.decodeImage(uri) { next[pid] = img }
+            }
+            covers = next
+        }
+
+        if !FileManager.default.fileExists(atPath: docs.appendingPathComponent("state.json").path) {
+            connected = false
+        }
+    }
+
+    private func applyMedia(_ m: MediaInfo) {
+        media = m
+        if let a = m.art, !a.isEmpty, a != lastArtKey {
+            lastArtKey = a
+            artwork = Self.decodeImage(a)
+        }
+    }
+
+    nonisolated static func decodeImage(_ s: String) -> UIImage? {
+        guard let comma = s.firstIndex(of: ",") else { return nil }
+        let b64 = String(s[s.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else { return nil }
+        return UIImage(data: data)
+    }
+
+    /// 所有控制指令只写回 App 容器，Mac 端 usb-sync 经数据线取走执行。
+    /// 不使用任何局域网 / HTTP 请求。
+    private func writeCmdFile(_ payload: [String: Any]) {
+        let url = docs.appendingPathComponent("cmd.json")
+        if let d = try? JSONSerialization.data(withJSONObject: payload) {
+            try? d.write(to: url, options: .atomic)
+        }
+    }
+
+    func send(_ obj: [String: Any]) {
+        var payload = obj
+        payload["seq"] = Int(Date().timeIntervalSince1970 * 1_000_000)
+        writeCmdFile(payload)
+    }
+}
+
+// MARK: - 主题
+
+enum T {
+    static let bg = Color(red: 6/255, green: 7/255, blue: 10/255)
+    static let card = Color.white.opacity(0.06)
+    static let line = Color.white.opacity(0.10)
+    static let dim = Color.white.opacity(0.55)
+    static let faint = Color.white.opacity(0.34)
+    static let cyan = Color(red: 0.36, green: 0.78, blue: 1.0)
+    static let violet = Color(red: 0.62, green: 0.52, blue: 1.0)
+    static let mint = Color(red: 0.35, green: 0.88, blue: 0.66)
+    static let amber = Color(red: 1.0, green: 0.72, blue: 0.32)
+    static let pink = Color(red: 1.0, green: 0.42, blue: 0.62)
+
+    /// 原生 Liquid Glass（iOS 26+）；旧系统退回毛玻璃
+    @ViewBuilder
+    static func glass<S: Shape>(_ shape: S) -> some View {
+        Glassify(shape: shape)
+    }
+}
+
+/// 把「原生玻璃 / 材质兜底」收敛成一个 View
+struct Glassify<S: Shape>: View {
+    let shape: S
+    var body: some View {
+        Color.clear
+            .modifier(GlassBackdrop(shape: shape))
+    }
+}
+
+struct GlassBackdrop<S: Shape>: ViewModifier {
+    let shape: S
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func glassPanel(_ radius: CGFloat = 22) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+        } else {
+            self.background(Color.white.opacity(0.06), in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+        }
+    }
+
+    @ViewBuilder
+    func glassPill() -> some View {
+        let shape = Capsule()
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
+// MARK: - 小部件
+
+struct Sparkline: View {
+    var values: [Double]
+    var color: Color
+    var logScale: Bool = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let pts = normalized(points: values, size: geo.size)
+            ZStack {
+                if pts.count > 1 {
+                    Path { p in
+                        p.move(to: pts[0])
+                        for q in pts.dropFirst() { p.addLine(to: q) }
+                    }
+                    .stroke(color.opacity(0.95), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    .shadow(color: color.opacity(0.55), radius: 3)
+
+                    Path { p in
+                        p.move(to: CGPoint(x: pts[0].x, y: geo.size.height))
+                        for q in pts { p.addLine(to: q) }
+                        p.addLine(to: CGPoint(x: pts.last!.x, y: geo.size.height))
+                        p.closeSubpath()
+                    }
+                    .fill(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.02)],
+                                         startPoint: .top, endPoint: .bottom))
+                }
+            }
+        }
+    }
+
+    private func normalized(points: [Double], size: CGSize) -> [CGPoint] {
+        let v = points.suffix(40).map { $0.isFinite ? $0 : 0 }
+        guard let mx = v.max(), mx > 0, v.count > 1 else {
+            return (0..<max(v.count, 2)).map { i in
+                CGPoint(x: size.width * CGFloat(i) / CGFloat(max(v.count - 1, 1)), y: size.height * 0.8)
+            }
+        }
+        let step = size.width / CGFloat(v.count - 1)
+        if logScale {
+            let lv = v.map { log1p(max(0, $0)) }
+            // 用 90 分位当上限：一次 5MB/s 的尖峰不该把后面几十秒压成一条线
+            let sorted = lv.sorted()
+            // 75 分位当上限：偶发的大流量只顶到天花板，不会把常态波动压成直线
+            let idx = min(sorted.count - 1, Int(Double(max(0, sorted.count - 1)) * 0.75))
+            let hi = max(sorted[idx], log1p(8192))
+            let lo = 0.0
+            let span = max(hi - lo, 0.0001)
+            return lv.enumerated().map { i, val in
+                let y = size.height - CGFloat((min(val, hi) - lo) / span) * (size.height - 3) - 1.5
+                return CGPoint(x: CGFloat(i) * step, y: y)
+            }
+        }
+        return v.enumerated().map { i, raw in
+            let y = size.height - CGFloat(raw / mx) * (size.height - 3) - 1.5
+            return CGPoint(x: CGFloat(i) * step, y: y)
+        }
+    }
+}
+
+struct StatCard<Content: View>: View {
+    var title: String
+    var value: String
+    var unit: String = ""
+    var accent: Color
+    var progress: Double? = nil
+    @ViewBuilder var extra: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(T.dim)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(value)
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .frame(width: 48, alignment: .trailing)
+                Text(unit)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(T.dim)
+                    .lineLimit(1)
+                    .frame(width: 28, alignment: .leading)
+            }
+            extra()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(progress == nil ? 0.07 : 0.10))
+                    if let p = progress {
+                        Capsule().fill(accent).frame(width: max(3, geo.size.width * CGFloat(min(max(p, 0), 1))))
+                    }
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .glassPanel(22)
+    }
+}
+
+struct MiniBar: View {
+    var pct: Double
+    var color: Color
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.10))
+                Capsule().fill(color).frame(width: max(3, geo.size.width * CGFloat(min(max(pct, 0), 1))))
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
+// MARK: - 根视图（竖向翻页 + 玻璃指示点）
+
+struct ContentView: View {
+    @StateObject private var store = PanelStore()
+    @State private var pageID: Int? = 0
+    @State private var dotsOnRight = true
+
+    private var page: Int { pageID ?? 0 }
+
+    /// 指示点整体贴边；横屏时摄像头（刘海）在哪一侧，就把点挪到另一侧。
+    private func refreshDotSide() {
+        let iface = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation
+        // UIInterfaceOrientation.landscapeLeft 时刘海在屏幕右侧，点换到左边
+        dotsOnRight = (iface != .landscapeLeft)
+    }
+
+    var body: some View {
+        if ProcessInfo.processInfo.arguments.contains("--render") {
+            DebugRender()
+        } else {
+            mainBody
+        }
+    }
+
+    @ViewBuilder
+    private func pageView(_ i: Int) -> some View {
+        switch i {
+        case 0: DashboardPage(store: store)
+        case 1: PlayerPage(store: store)
+        default: ControlPage(store: store)
+        }
+    }
+
+    @ViewBuilder
+    private var mainBody: some View {
+        ZStack {
+            Backdrop(art: store.artwork)
+
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(0..<3, id: \.self) { i in
+                            pageView(i)
+                                .frame(width: w, height: h)
+                                .id(i)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $pageID)
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: w, height: h)
+                .ignoresSafeArea()
+            }
+
+            // 侧边居中玻璃指示点：贴边，摄像头在右时自动换到左边
+            VStack(spacing: 7) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle()
+                        .fill(page == i ? Color.white.opacity(0.92) : Color.white.opacity(0.26))
+                        .frame(width: page == i ? 6 : 4, height: page == i ? 6 : 4)
+                        .animation(.easeOut(duration: 0.22), value: page)
+                }
+            }
+            .padding(.vertical, 9)
+            .padding(.horizontal, 7)
+            .glassPill()
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: dotsOnRight ? .trailing : .leading)
+            .padding(.horizontal, 10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .clipped()
+        .preferredColorScheme(.dark)
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+        .onAppear {
+            store.start()
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            refreshDotSide()
+            for a in ProcessInfo.processInfo.arguments where a.hasPrefix("--page=") {
+                if let v = Int(a.dropFirst(7)) { pageID = min(2, max(0, v)) }
+            }        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { refreshDotSide() }
+        }
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { DebugProbe.write(g.size) }
+                .onChange(of: g.size) { _, s in DebugProbe.write(s) }
+        })
+    }
+}
+
+enum DebugProbe {
+    static func write(_ geo: CGSize) {
+        var lines: [String] = []
+        lines.append("geo=\(Int(geo.width))x\(Int(geo.height))")
+        lines.append("ui=\(Int(UI.size.width))x\(Int(UI.size.height)) landscape=\(UI.landscape)")
+        lines.append("screen=\(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height))")
+        if let sc = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            lines.append("scene=\(Int(sc.coordinateSpace.bounds.width))x\(Int(sc.coordinateSpace.bounds.height)) iface=\(sc.interfaceOrientation.rawValue)")
+            lines.append("windows=" + sc.windows.map { String(describing: $0.frame) }.joined(separator: " | "))
+        }
+        let i = UI.insets
+        lines.append(String(format: "insets=%.0f,%.0f,%.0f,%.0f", i.left, i.top, i.right, i.bottom))
+        if let w = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+            lines.append("win=\(w.bounds) safe=\(w.safeAreaInsets)")
+        }
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("debug.txt")
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+struct DebugRender: View {
+    @StateObject private var store = PanelStore()
+    @State private var shot = false
+
+    var body: some View {
+        Color.black.ignoresSafeArea()
+            .onAppear { store.start() }
+            .task {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !shot else { return }
+                shot = true
+                guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+                let size = CGSize(width: 844, height: 390)
+                let pages: [AnyView] = [
+                    AnyView(DashboardPage(store: store)),
+                    AnyView(PlayerPage(store: store)),
+                    AnyView(ControlPage(store: store))
+                ]
+                for (i, page) in pages.enumerated() {
+                    let content = ZStack {
+                        Backdrop(art: store.artwork)
+                        page
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, .dark)
+                    let renderer = ImageRenderer(content: content)
+                    renderer.proposedSize = ProposedViewSize(width: size.width, height: size.height)
+                    renderer.scale = 2
+                    if let ui = renderer.uiImage, let data = ui.pngData() {
+                        try? data.write(to: dir.appendingPathComponent("render_\(i).png"))
+                    }
+                }
+                try? "ok".write(to: dir.appendingPathComponent("render_done.txt"), atomically: true, encoding: .utf8)
+            }
+    }
+}
+
+struct Backdrop: View {
+    var art: UIImage?
+    var body: some View {
+        ZStack {
+            T.bg
+            if let a = art {
+                Color.clear
+                    .overlay(
+                        Image(uiImage: a)
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: 70)
+                    )
+                    .clipped()
+                    .opacity(0.32)
+                    .overlay(Color.black.opacity(0.32))
+            }
+            RadialGradient(colors: [T.violet.opacity(0.16), .clear],
+                           center: .topTrailing, startRadius: 20, endRadius: 620)
+            RadialGradient(colors: [T.cyan.opacity(0.10), .clear],
+                           center: .bottomLeading, startRadius: 20, endRadius: 560)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+// MARK: - 第 1 页：数据看板
+
+struct DashboardPage: View {
+    @ObservedObject var store: PanelStore
+
+    private var clock: (String, String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        let g = DateFormatter()
+        g.dateFormat = "ss"
+        let d = Date()
+        return (f.string(from: d), g.string(from: d))
+    }
+
+    private var dateText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f.string(from: Date())
+    }
+
+    private var uptimeText: String {
+        guard let u = store.stats?.uptime else { return "—" }
+        let d = Int(u) / 86400, h = (Int(u) % 86400) / 3600
+        return d > 0 ? "\(d) 天 \(h) 小时" : "\(h) 小时"
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            let pad: CGFloat = landscape ? 22 : 18
+            let c = clock
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+
+                    LinkChip(on: store.connected)
+                    Spacer()
+                    Text(dateText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(T.dim)
+                }
+
+                if landscape {
+                    // 用 GeometryReader 拿到「标题行以下的确定高度」，
+                    // 左右各占一半，六张卡按同一宽度 / 同一行高硬算，保证完全等大。
+                    GeometryReader { inner in
+                        let half = (inner.size.width - 22) / 2
+                        let rh = max(64, (inner.size.height - 20) / 3)
+                        HStack(alignment: .center, spacing: 22) {
+                            clockBlock(c, compact: true).frame(width: half, alignment: .leading)
+                            grid(landscape: true, rowH: rh, width: half)
+                                .frame(width: half, height: inner.size.height)
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                } else {
+                    clockBlock(c)
+                    grid(landscape: false,
+                         rowH: max(120, (geo.size.height - 336 - 24) / 3),
+                         width: geo.size.width - pad * 2)
+                }
+            }
+            .pagePadding(pad)
+        }
+    }
+
+    private func clockBlock(_ c: (String, String), compact: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 4) {
+                Text(c.0)
+                    .font(.system(size: compact ? 64 : 78, weight: .light, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text(c.1)
+                    .font(.system(size: 22, weight: .light, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(T.faint)
+                    .padding(.top, 12)
+            }
+            HStack(spacing: 8) {
+                Text("已运行 \(uptimeText)")
+                Text("·").foregroundStyle(T.faint)
+                Text("负载 " + String(format: "%.1f", store.stats?.load?.first ?? 0))
+                Text("·").foregroundStyle(T.faint)
+                Text(store.stats?.host ?? "—")
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(T.dim)
+
+            if let r = store.stats?.resign, let d = r.daysLeft, d <= 2 {
+                Text(d <= 0 ? "描述文件已过期，App 打不开了" : "描述文件还剩 \(d) 天 · 双击 一键重签.command 后按 ⌘R")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(d <= 0 ? T.pink : T.amber)
+                    .padding(.top, 2)
+            }
+
+            if let m = (store.stats?.media?.title?.isEmpty == false ? store.stats?.media : store.media), (m.title ?? "").isEmpty == false {
+                miniPlayer(m)
+                    .padding(.top, 10)
+                    .frame(maxWidth: 360, alignment: .leading)
+            }
+        }
+    }
+
+    private func miniPlayer(_ m: MediaInfo) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if let a = store.artwork {
+                    Image(uiImage: a).resizable().scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.10))
+                }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(m.title ?? "—").font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                Text(m.artist ?? "").font(.system(size: 11)).foregroundStyle(T.dim).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button {
+                store.send(["cmd": (m.playing ?? false) ? "pause" : "play"])
+            } label: {
+                Image(systemName: (m.playing ?? false) ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            .glassPill()
+        }
+        .padding(8)
+        .glassPanel(16)
+    }
+
+    private func cardView(_ i: Int) -> AnyView {
+        let cpu = store.stats?.cpu ?? 0
+        let memPct = store.stats?.mem?.pct ?? 0
+        let diskPct = store.stats?.disk?.pct ?? 0
+        let rx = store.stats?.net?.rx ?? 0
+        let tx = store.stats?.net?.tx ?? 0
+        let batt = store.stats?.battery
+        switch i {
+        case 0:
+            return AnyView(StatCard(title: "CPU", value: String(format: "%.0f", cpu), unit: "%", accent: T.cyan, progress: cpu / 100) {
+                Sparkline(values: store.stats?.cpuHist ?? [], color: T.cyan)
+            })
+        case 1:
+            return AnyView(StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.violet, progress: memPct / 100) {
+                Text(String(format: "%.1f / %.0f GB",
+                            (store.stats?.mem?.used ?? 0) / 1_073_741_824,
+                            (store.stats?.mem?.total ?? 0) / 1_073_741_824))
+                    .font(.system(size: 12)).foregroundStyle(T.dim)
+            })
+        case 2:
+            return AnyView(StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.amber, progress: diskPct / 100) {
+                Text(String(format: "已用 %.0f · 剩 %.1f GB",
+                            (store.stats?.disk?.used ?? 0) / 1_000_000_000,
+                            (store.stats?.disk?.avail ?? 0) / 1_000_000_000))
+                    .font(.system(size: 12)).foregroundStyle(T.dim)
+            })
+        case 3:
+            let rp = rateParts(rx + tx)
+            return AnyView(StatCard(title: "网络", value: rp.0, unit: rp.1, accent: T.mint, progress: nil) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0)
+                    Sparkline(values: store.stats?.netHist ?? [], color: T.mint, logScale: true)
+                        .frame(height: 14)
+                    Spacer(minLength: 0)
+                }
+            })
+        case 4:
+            return AnyView(StatCard(title: "电池", value: "\(Int(batt?.pct ?? 0))", unit: "%", accent: T.pink, progress: (batt?.pct ?? 0) / 100) {
+                Text(batt.map { ($0.ac ?? false) ? "已充满 · 外接电源" : ($0.status ?? "") } ?? "—")
+                    .font(.system(size: 12)).foregroundStyle(T.dim)
+            })
+        default:
+            return AnyView(StatCard(title: "芯片", value: shortChip, unit: "", accent: T.cyan, progress: nil) {
+                Text("macOS \(store.stats?.osver ?? "—") · \(Int(((store.stats?.mem?.total ?? 0) / 1_073_741_824).rounded())) GB")
+                    .font(.system(size: 12)).foregroundStyle(T.dim)
+            })
+        }
+    }
+
+    /// 把字节速率拆成「数字 + 单位」，让六张卡的数字与单位都落在同一列
+    private func rateParts(_ b: Double) -> (String, String) {
+        if b >= 1_048_576 { return (String(format: "%.1f", b / 1_048_576), "MB/s") }
+        if b >= 1024 { return (String(format: "%.0f", b / 1024), "KB/s") }
+        return (String(format: "%.0f", b), "B/s")
+    }
+
+    private var shortChip: String {
+        let c = store.stats?.chip ?? "—"
+        if let r = c.range(of: "Apple ") { return String(c[r.upperBound...]) }
+        return c.replacingOccurrences(of: "Apple", with: "")
+    }
+
+    @ViewBuilder
+    private func grid(landscape: Bool, rowH: CGFloat?, width: CGFloat) -> some View {
+        let h = rowH ?? (landscape ? 92 : 120)
+        let cardW = max(60, (width - 10) / 2)
+        VStack(spacing: landscape ? 10 : 12) {
+            ForEach(0..<3, id: \.self) { r in
+                HStack(spacing: 10) {
+                    cardView(r * 2).frame(width: cardW, height: h)
+                    cardView(r * 2 + 1).frame(width: cardW, height: h)
+                }
+            }
+        }
+    }
+
+    private func fmtRate(_ v: Double) -> String {
+        if v >= 1_048_576 { return String(format: "%.1f MB", v / 1_048_576) }
+        if v >= 1024 { return String(format: "%.0f KB", v / 1024) }
+        return String(format: "%.0f B", v)
+    }
+}
+
+struct LinkChip: View {
+    var on: Bool
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
+                .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
+            Text(on ? "数据线" : "未连接")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .glassPill()
+    }
+}
+
+// MARK: - 第 2 页：播放
+
+struct PlayerPage: View {
+    @ObservedObject var store: PanelStore
+    @State private var offsetX: CGFloat = 0
+    @State private var hint: Int = 0
+    /// 预缓存播放列表后，切歌时先用本地曲目信息顶上（模拟），真实数据回来再对齐
+    @State private var simPID: String? = nil
+    @State private var simAt: Date? = nil
+    /// 本地读秒：进度条只按内置计时器走，Mac 数据只做 4 次校准
+    @State private var playPos: Double = 0
+    @State private var playAt: Date = Date()
+    @State private var playKey: String = ""
+    @State private var playPlaying: Bool = false
+    @State private var syncMarks: Set<Int> = []
+    private let ticker = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    /// 与 Apple Music 一致：播放超过 3 秒时，「上一首」先回到本曲开头
+    private let prevRestartAfter: Double = 3.0
+
+    // 优先用 /api/stats 里的实时媒体（1 秒刷新，含 playing/pos/dur）；
+    // media.json 只在换歌时更新一次，拿它当主数据会让进度条定在 0:00。
+    private var m: MediaInfo? {
+        if let s = store.stats?.media, !(s.title ?? "").isEmpty { return s }
+        return store.media
+    }
+
+    private var simTrack: Track? {
+        guard let pid = simPID else { return nil }
+        return store.playlist?.tracks?.first { $0.pid == pid }
+    }
+
+    /// 随机播放/单曲循环时，下一首不是列表里的下一条，禁用本地模拟
+    private var canSim: Bool {
+        guard let pl = store.playlist else { return true }
+        return !(pl.shuffle ?? false) && (pl.repeatMode ?? "off") == "off"
+    }
+
+    /// 模拟态只在真实曲目还没换过来时生效
+    private var simOn: Bool {
+        guard canSim, let t = simTrack else { return false }
+        return (m?.title ?? "") != t.name
+    }
+
+    private var shownTitle: String { simOn ? (simTrack?.name ?? "未在播放") : (m?.title ?? "未在播放") }
+    private var shownArtist: String { simOn ? (simTrack?.artist ?? "") : (m?.artist ?? "") }
+    private var shownDur: Double { simOn ? (simTrack?.dur ?? 0) : (m?.dur ?? 0) }
+    private var shownPos: Double { simOn ? 0 : playPos }
+    private var shownPlaying: Bool { simOn ? true : (m?.playing ?? false) }
+
+    private var currentPosition: Double { simOn ? 0 : (m?.pos ?? playPos) }
+    private var willRestartCurrent: Bool { currentPosition > prevRestartAfter }
+
+    private var shownArt: UIImage? {
+        if simOn {
+            guard let pid = simTrack?.pid else { return nil }
+            return store.covers[pid]
+        }
+        return store.artwork
+    }
+
+    private var lyrics: [String] {
+        if simOn { return [] }
+        let raw = (store.media?.lyrics?.isEmpty == false ? store.media?.lyrics : m?.lyrics) ?? ""
+        guard !raw.isEmpty else { return [] }
+        return raw.split(separator: "\n").map(String.init)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            let pad: CGFloat = landscape ? 22 : 20
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    LinkChip(on: store.connected)
+                    Spacer()
+                    Text("NOW PLAYING")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(2.4)
+                        .foregroundStyle(T.faint)
+                }
+
+                if landscape {
+                    Spacer(minLength: 0)
+                    let coverSize = min(geo.size.height - 130, 260)
+                    // 封面 + 信息整体作为一个块居中：限制块宽，左右留白相等
+                    let side = max(UI.insets.left, UI.insets.right)
+                    let availW = geo.size.width - 2 * (pad + side)
+                    let groupW = min(availW, 660)
+                    let rightW = max(240, groupW - coverSize - 26)
+                    HStack(alignment: .top, spacing: 26) {
+                        cover(size: coverSize)
+                        VStack(alignment: .leading, spacing: 10) {
+                            info
+                            Spacer(minLength: 8)
+                            progress
+                            transport(spacing: 22)
+                        }
+                        // 右侧信息列与封面等高：曲名顶边贴封面顶边，控制按钮底边贴封面底边
+                        .frame(width: rightW, height: coverSize, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer(minLength: 0)
+                    cover(size: min(geo.size.width - 60, 260))
+                        .frame(maxWidth: .infinity)
+                    info
+                    progress
+                    transport(spacing: 24)
+                    Spacer(minLength: 0)
+                }
+            }
+            .pagePadding(pad)
+            .offset(x: offsetX)
+            .overlay(alignment: .top) {
+                if hint != 0 {
+                    Text(hint > 0 ? "下一首 →" : (willRestartCurrent ? "↺ 重播当前" : "← 上一首"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .glassPill()
+                        .padding(.top, 44)
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 18)
+                    .onChanged { v in
+                        let dx = v.translation.width
+                        let dy = v.translation.height
+                        guard abs(dx) > abs(dy) * 1.4 else { return }
+                        offsetX = max(-90, min(90, dx * 0.32))
+                        hint = dx < -24 ? 1 : (dx > 24 ? -1 : 0)
+                    }
+                    .onEnded { v in
+                        let dx = v.translation.width
+                        let dy = v.translation.height
+                        let th = max(52, geo.size.width * 0.12)
+                        if abs(dx) > abs(dy) * 1.4, abs(dx) > th {
+                            skip(dx < 0 ? 1 : -1)
+                        }
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            offsetX = 0
+                            hint = 0
+                        }
+                    }
+            )
+            .onReceive(ticker) { _ in
+                tickProgress()
+                if let t = simAt, Date().timeIntervalSince(t) > 8 {
+                    simPID = nil
+                    simAt = nil
+                }
+            }
+            .onChange(of: m?.title) { _, t in
+                guard let t, let s = simTrack else { return }
+                if t == s.name { simPID = nil; simAt = nil }
+            }
+        }
+    }
+
+    /// 每 0.25 秒本地累加；每首歌只在 5% / 30% / 55% / 80% 四个点与 Mac 对齐，
+    /// 避免每秒被远端 pos 拽一下，读秒看起来一跳一跳。
+    private func tickProgress() {
+        guard !simOn, let m else { return }
+        let dur = max(m.dur ?? 0, 1)
+        let live = m.pos ?? 0
+        let playing = m.playing ?? false
+        let key = "\(m.title ?? "")|\(m.artist ?? "")"
+        let now = Date()
+        let targets = [0.05, 0.30, 0.55, 0.80]
+
+        // 中途打开/换歌时，把已经过去的校准点标掉，避免连补好几次造成跳动
+        func marks(upTo p: Double) -> Set<Int> {
+            Set(targets.enumerated().filter { p >= dur * $0.element }.map { $0.offset })
+        }
+
+        if key != playKey {
+            playKey = key
+            playPos = live
+            playAt = now
+            playPlaying = playing
+            syncMarks = marks(upTo: live)
+            return
+        }
+
+        let dt = now.timeIntervalSince(playAt)
+        if dt > 3 {
+            // 从后台回来 / 定时器停过：直接跟 Mac 一次
+            playPos = live
+            syncMarks = marks(upTo: live)
+        } else if playPlaying {
+            playPos += dt
+        }
+        playAt = now
+
+        // 用户拖了 Mac 侧进度条：差值过大就重置校准点
+        if abs(live - playPos) > 8 {
+            playPos = live
+            syncMarks = marks(upTo: live)
+        } else if playing {
+            for (i, t) in targets.enumerated() where !syncMarks.contains(i) && playPos >= dur * t {
+                playPos = live
+                syncMarks.insert(i)
+            }
+        }
+        if !playing && playPlaying {
+            playPos = live
+        }
+        playPlaying = playing
+        playPos = min(max(playPos, 0), dur)
+    }
+
+    private func cover(size: CGFloat) -> some View {
+        Group {
+            if let a = shownArt {
+                Image(uiImage: a).resizable().scaledToFill()
+            } else {
+                RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.08))
+                    .overlay(Image(systemName: "music.note").font(.system(size: 40)).foregroundStyle(T.faint))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+    }
+
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(shownTitle)
+                .font(.system(size: 22, weight: .semibold))
+                .lineLimit(2)
+                .foregroundStyle(.white)
+            Text(shownArtist)
+                .font(.system(size: 13))
+                .foregroundStyle(T.dim)
+            Text((shownPlaying ? "播放中" : "已暂停") + subtitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(T.faint)
+            if !lyrics.isEmpty {
+                threeLineLyrics
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    private var subtitle: String {
+        // 酷狗没有把播放列表同步过来，不能复用 Apple Music 的「播放列表 · 第 x / y 首」
+        if m?.src == "kugou" {
+            return " · " + (m?.pname ?? "酷狗音乐")
+        }
+        guard let p = store.playlist, let tracks = p.tracks, tracks.count > 0 else { return "" }
+        let idx = currentIndex(in: tracks) + 1
+        let name = p.name ?? "播放列表"
+        return " · \(name) · 第 \(idx) / \(tracks.count) 首"
+    }
+
+    private func currentIndex(in tracks: [Track]) -> Int {
+        let title = simOn ? (simTrack?.name ?? "") : (m?.title ?? "")
+        let artist = simOn ? (simTrack?.artist ?? "") : (m?.artist ?? "")
+        if let i = tracks.firstIndex(where: { $0.name == title && ($0.artist ?? "") == artist }) { return i }
+        if let i = store.playlist?.cur?.index, i >= 0, i < tracks.count { return i }
+        return 0
+    }
+
+    private func skip(_ dir: Int) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        // Apple Music 的「上一首」：播放超过 3 秒先重播当前曲，3 秒内才切上一首。
+        // 发送独立 restart 指令，避免把「重播」误当成「切上一首」。
+        if dir < 0, willRestartCurrent {
+            store.send(["cmd": "restart"])
+            return
+        }
+
+        guard let tracks = store.playlist?.tracks, !tracks.isEmpty else {
+            store.send(["cmd": dir > 0 ? "next" : "prev"])
+            return
+        }
+        if canSim {
+            let base = currentIndex(in: tracks)
+            let n = base + dir
+            // 列表首/尾不硬夹：让 Apple Music 自己决定是停住、循环还是换队列
+            if n >= 0, n < tracks.count {
+                simPID = tracks[n].pid
+                simAt = Date()
+            }
+        }
+        store.send(["cmd": dir > 0 ? "next" : "prev"])
+    }
+
+    private var threeLineLyrics: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(lyrics.prefix(3).enumerated()), id: \.offset) { i, line in
+                Text(line)
+                    .font(.system(size: i == 0 ? 13 : 12, weight: i == 0 ? .medium : .regular))
+                    .foregroundStyle(i == 0 ? Color.white.opacity(0.92) : T.faint)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var progress: some View {
+        let dur = max(shownDur, 1)
+        let pos = min(shownPos, dur)
+        return VStack(spacing: 4) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(LinearGradient(colors: [T.cyan, T.violet], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(4, geo.size.width * CGFloat(pos / dur)))
+                }
+            }
+            .frame(height: 5)
+            HStack {
+                Text(timeText(pos))
+                Spacer()
+                Text(timeText(dur))
+            }
+            .font(.system(size: 11))
+            .monospacedDigit()
+            .foregroundStyle(T.dim)
+        }
+        .padding(.top, 4)
+    }
+
+    private func transport(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            Button { skip(-1) } label: {
+                Image(systemName: "backward.fill").font(.system(size: 17))
+                    .frame(width: 52, height: 52)
+            }
+            .buttonStyle(.plain).glassPill()
+
+            Button { store.send(["cmd": "toggle"]) } label: {
+                Image(systemName: shownPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 74, height: 74)
+            }
+            .buttonStyle(.plain)
+            .glassPill()
+            .overlay(Circle().stroke(T.cyan.opacity(0.45), lineWidth: 1))
+
+            Button { skip(1) } label: {
+                Image(systemName: "forward.fill").font(.system(size: 17))
+                    .frame(width: 52, height: 52)
+            }
+            .buttonStyle(.plain).glassPill()
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func timeText(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
+// MARK: - 第 3 页：系统控制
+
+struct ControlPage: View {
+    @ObservedObject var store: PanelStore
+    @State private var volume: Double = 38
+    @State private var brightness: Double = 50
+    @State private var muted: Bool = false
+    @State private var dragging = false
+    @State private var lastLiveAt: Double = 0
+    @State private var showPicker = false
+    /// 常用应用（最多 6 个）存 bundle id，用「|」拼接
+    @AppStorage("quickBids") private var quickRaw = ""
+
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            let pad: CGFloat = landscape ? 22 : 20
+
+            VStack(alignment: .leading, spacing: landscape ? 12 : 14) {
+                header(landscape: landscape)
+
+                if landscape {
+                    Spacer(minLength: 0)
+                    HStack(alignment: .top, spacing: 14) {
+                        slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill") { v in
+                            store.send(["t": "ctl", "id": "volume", "v": Int(v)])
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill") { v in
+                            store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        muteCard.frame(width: 150)
+                    }
+                    HStack(alignment: .top, spacing: 14) {
+                        quickApps(landscape: true, fill: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 146)
+                        miniStats(fill: true)
+                            .frame(width: 300)
+                            .frame(height: 146)
+                    }
+                } else {
+                    slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill") { v in
+                        store.send(["t": "ctl", "id": "volume", "v": Int(v)])
+                    }
+
+                    slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill") { v in
+                        store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
+                    }
+
+                    muteCard
+                    quickApps(landscape: false)
+                    miniStats()
+                    Spacer(minLength: 0)
+                }
+            }
+            .pagePadding(pad)
+        }
+        .onAppear {
+            sync()
+            if ProcessInfo.processInfo.arguments.contains("--picker") { showPicker = true }
+        }
+        .onChange(of: store.controls?.volume) { _, _ in sync() }
+        .onChange(of: store.controls?.brightness) { _, _ in sync() }
+        .onChange(of: store.controls?.muted) { _, _ in sync() }
+        .onChange(of: volume) { _, v in if dragging { liveCtl("volume", v) } }
+        .onChange(of: brightness) { _, v in if dragging { liveCtl("brightness", v) } }
+        .sheet(isPresented: $showPicker) {
+            QuickAppPicker(store: store, selected: quickBids) { ids in
+                quickRaw = ids.joined(separator: "|")
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    // MARK: 常用应用（最多 6 个，自定义）
+
+    private var quickBids: [String] {
+        quickRaw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// 已保存的按保存顺序展示；还没保存过就默认取应用列表前 6 个。
+    private var quickAppsList: [AppItem] {
+        let map = Dictionary(uniqueKeysWithValues: store.apps.map { ($0.bid, $0) })
+        let picked = quickBids.compactMap { map[$0] }
+        return Array((picked.isEmpty ? Array(store.apps.prefix(6)) : picked).prefix(6))
+    }
+
+    private func quickApps(landscape: Bool, fill: Bool = false) -> some View {
+        let cols = landscape ? 6 : 3
+        let list = quickAppsList
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label("常用应用", systemImage: "square.grid.2x2.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(T.dim)
+                Spacer(minLength: 6)
+                Button {
+                    showPicker = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("编辑").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .glassPill()
+                }
+                .buttonStyle(.plain)
+            }
+
+            if landscape {
+                // 六格等分整行：每格 maxWidth 无限，左右留白自然一致
+                HStack(spacing: 0) {
+                    ForEach(0..<6, id: \.self) { i in
+                        Group {
+                            if i < list.count { quickSlot(list[i], landscape: true) }
+                            else { addSlot(true) }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 78)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols), spacing: 10) {
+                    ForEach(0..<6, id: \.self) { i in
+                        if i < list.count { quickSlot(list[i], landscape: false) }
+                        else { addSlot(false) }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxHeight: fill ? .infinity : nil)
+        .glassPanel(20)
+    }
+
+    private func addSlot(_ landscape: Bool) -> some View {
+        Button { showPicker = true } label: {
+            VStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .foregroundStyle(Color.white.opacity(0.22))
+                    .frame(width: landscape ? 48 : 52, height: landscape ? 48 : 52)
+                    .overlay(Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(T.faint))
+                Text("添加").font(.system(size: 9)).foregroundStyle(T.faint)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickSlot(_ app: AppItem, landscape: Bool) -> some View {
+        Button {
+            store.send(["t": "app", "bid": app.bid])
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            VStack(spacing: 5) {
+                Group {
+                    if let img = store.icons[app.bid] {
+                        Image(uiImage: img).resizable().scaledToFit()
+                    } else {
+                        RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.10))
+                            .overlay(Image(systemName: "app.dashed").font(.system(size: 12)).foregroundStyle(T.faint))
+                    }
+                }
+                .frame(width: landscape ? 48 : 52, height: landscape ? 48 : 52)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Text(app.name)
+                    .font(.system(size: landscape ? 8.5 : 9.5))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(landscape ? 2 : 1)
+                    .frame(height: landscape ? 22 : 12, alignment: .top)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 拖动过程中就连续发给 Mac（约 8 次/秒），而不是等松手才发一次。
+    private func liveCtl(_ id: String, _ v: Double) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastLiveAt > 0.05 else { return }
+        lastLiveAt = now
+        store.send(["t": "ctl", "id": id, "v": Int(v)])
+    }
+
+    private func header(landscape: Bool) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                LinkChip(on: store.connected)
+                Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold))
+                Text("音量 · 亮度 · 静音").font(.system(size: 12)).foregroundStyle(T.dim)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(Date(), format: .dateTime.hour().minute())
+                    .font(.system(size: landscape ? 34 : 40, weight: .light, design: .rounded))
+                    .monospacedDigit()
+                Text(Date(), format: .dateTime.month().day().weekday(.wide))
+                    .font(.system(size: 12)).foregroundStyle(T.dim)
+            }
+        }
+    }
+
+    private var muteCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("静音", systemImage: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(T.dim)
+                Spacer()
+                Text(muted ? "开" : "关")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+            Toggle("", isOn: $muted)
+                .labelsHidden()
+                .tint(T.cyan)
+                .onChange(of: muted) { _, v in
+                    store.send(["t": "ctl", "id": "mute", "v": v ? 1 : 0])
+                }
+        }
+        .padding(16)
+        .glassPanel(20)
+    }
+
+    private func sync() {
+        guard !dragging, let c = store.controls else { return }
+        if let v = c.volume { volume = v }
+        if let b = c.brightness { brightness = Double(b) }
+        if let m = c.muted { muted = m }
+    }
+
+    private func slider(title: String, value: Binding<Double>, icon: String, onCommit: @escaping (Double) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(title, systemImage: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(T.dim)
+                Spacer()
+                Text("\(Int(value.wrappedValue))%")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+            Slider(value: value, in: 0...100, step: 1) { editing in
+                dragging = editing
+                if !editing { onCommit(value.wrappedValue) }
+            }
+            .tint(T.cyan)
+        }
+        .padding(16)
+        .glassPanel(20)
+    }
+
+    private func miniStats(fill: Bool = false) -> some View {
+        VStack(spacing: 8) {
+            miniRow("CPU", "\(Int(store.stats?.cpu ?? 0))%", (store.stats?.cpu ?? 0) / 100, T.cyan)
+            miniRow("内存", "\(Int(store.stats?.mem?.pct ?? 0))%", (store.stats?.mem?.pct ?? 0) / 100, T.violet)
+            miniRow("网络", "\(Int(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 1024)) KB/s",
+                    min(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 5_000_000, 1), T.mint)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
+        .glassPanel(20)
+    }
+
+    private func miniRow(_ label: String, _ value: String, _ pct: Double, _ color: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.system(size: 11.5)).foregroundStyle(T.dim).frame(width: 34, alignment: .leading)
+            MiniBar(pct: pct, color: color)
+            Text(value).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(.white).frame(width: 62, alignment: .trailing)
+        }
+    }
+}
+
+// MARK: - 第 4 页：应用
+
+struct AppsPage: View {
+    @ObservedObject var store: PanelStore
+
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            let pad: CGFloat = landscape ? 22 : 20
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        LinkChip(on: store.connected)
+                        Text("应用").font(.system(size: 26, weight: .semibold))
+                        Text("点按启动").font(.system(size: 12)).foregroundStyle(T.dim)
+                    }
+                    Spacer()
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHGrid(rows: Array(repeating: GridItem(.fixed(landscape ? 76 : 86), spacing: 12),
+                                          count: landscape ? 2 : 4),
+                              spacing: 14) {
+                        ForEach(store.apps) { app in
+                            Button {
+                                store.send(["t": "app", "bid": app.bid])
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Group {
+                                        if let img = store.icons[app.bid] {
+                                            Image(uiImage: img).resizable().scaledToFit()
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.10))
+                                                .overlay(Image(systemName: "app.dashed").foregroundStyle(T.faint))
+                                        }
+                                    }
+                                    .frame(width: landscape ? 48 : 54, height: landscape ? 48 : 54)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                    Text(app.name)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .lineLimit(1)
+                                }
+                                .frame(width: landscape ? 74 : 80, alignment: .top)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+
+                Text("左右滑动看更多应用 · 上下滑动翻页 · 点按启动")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(T.faint)
+                    .frame(maxWidth: .infinity)
+            }
+            .pagePadding(pad)
+        }
+    }
+}
+
+// MARK: - 常用应用选择器（最多 6 个）
+
+struct QuickAppPicker: View {
+    @ObservedObject var store: PanelStore
+    var selected: [String]
+    var onDone: ([String]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked: [String] = []
+
+    private let maxCount = 6
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 5), spacing: 16) {
+                        ForEach(store.apps) { app in
+                            let on = picked.firstIndex(of: app.bid)
+                            Button {
+                                toggle(app.bid)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack(alignment: .topTrailing) {
+                                        Group {
+                                            if let img = store.icons[app.bid] {
+                                                Image(uiImage: img).resizable().scaledToFit()
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.10))
+                                                    .overlay(Image(systemName: "app.dashed").foregroundStyle(T.faint))
+                                            }
+                                        }
+                                        .frame(width: 50, height: 50)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                        if let idx = on {
+                                            Text("\(idx + 1)")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.black)
+                                                .frame(width: 17, height: 17)
+                                                .background(Circle().fill(T.cyan))
+                                                .offset(x: 4, y: -4)
+                                        } else if picked.count >= maxCount {
+                                            RoundedRectangle(cornerRadius: 12)
+                                                .fill(Color.black.opacity(0.45))
+                                                .frame(width: 50, height: 50)
+                                        }
+                                    }
+                                    Text(app.name)
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.white.opacity(0.8))
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .id(app.bid)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    Text("已选 \(picked.count)/\(maxCount) · 按点选顺序排在控制页")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(T.faint)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
+                        .padding(.bottom, 8)
+                        .background(Color(red: 9/255, green: 10/255, blue: 15/255).opacity(0.92))
+                }
+                .onAppear {
+                    picked = selected
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        if let first = store.apps.first { proxy.scrollTo(first.bid, anchor: .top) }
+                    }
+                }
+            }
+            .background(Color(red: 9/255, green: 10/255, blue: 15/255).ignoresSafeArea())
+            .navigationTitle("常用应用")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(T.dim)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        onDone(picked)
+                        dismiss()
+                    }
+                    .foregroundStyle(T.cyan)
+                }
+            }
+        }
+    }
+
+    private func toggle(_ bid: String) {
+        if let i = picked.firstIndex(of: bid) {
+            picked.remove(at: i)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } else if picked.count < maxCount {
+            picked.append(bid)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
+    }
+}
+
+extension View {
+    /// 页面外边距：左右把刘海/圆角安全区算进去，避免横屏被摄像头挡住。
+    func pagePadding(_ pad: CGFloat) -> some View {
+        self.padding(.leading, pad + UI.insets.left)
+            .padding(.trailing, pad + UI.insets.right)
+            .padding(.top, pad + UI.insets.top)
+            .padding(.bottom, pad)
+    }
+}
