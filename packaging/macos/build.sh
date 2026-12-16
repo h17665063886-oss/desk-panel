@@ -29,7 +29,7 @@ mkdir -p "$APP_STAGE/tools" "$APP_STAGE/web" "$APP_STAGE/lyrics" "$APP_STAGE/lic
 
 install -m 755 "$NODE_BIN" "$APP_STAGE/node"
 install -m 644 "$ROOT/server.mjs" "$APP_STAGE/server.mjs"
-for file in usb-sync.mjs usbmux.mjs kugou.mjs kugou-mirror.mjs; do
+for file in usb-sync.mjs usbmux.mjs; do
   install -m 644 "$ROOT/tools/$file" "$APP_STAGE/tools/$file"
 done
 for bin in nowplaying brightness; do

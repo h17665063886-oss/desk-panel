@@ -5,7 +5,6 @@ import os from 'node:os';
 import { exec, execFile, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startSync } from './tools/usb-sync.mjs';
-import { current as kugouCurrent, control as kugouControl, coverUrl as kugouCoverUrl, error as kugouError } from './tools/kugou.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(__dirname, 'web');
@@ -169,7 +168,6 @@ const FFMPEG = process.env.FFMPEG
   || 'ffmpeg';
 let musicArtKey = '';
 let musicDbg = '';
-let kgDbg = '';
 let lastCmdAt = 0;
 
 // Apple Music 走 AppleScript：macOS 26 之后 MediaRemote 对无签名的第三方进程返回
@@ -468,52 +466,10 @@ async function artFromAppleScript(key) {
 }
 
 
-// 酷狗：本地封面库里存的是 http://imge.kugou.com/stdmusic/{size}/... 模板，
-// 换成 400 后下载，再压成 300px 小图（与另外两个来源共用同一套推送字段）。
-async function artFromKugou(key, mixId) {
-  if (musicArtKey === key) return;
-  musicArtKey = key;
-  artDataUri = '';
-  artBlurUri = '';
-  const url0 = await kugouCoverUrl(mixId);
-  if (!url0) return;
-  const url = url0.replace('{size}', '400');
-  try { fs.mkdirSync(ART_DIR, { recursive: true }); } catch { /* ignore */ }
-  const full = path.join(ART_DIR, 'kg-cover.jpg');
-  const small = path.join(ART_DIR, 'kg-cover-small.jpg');
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
-    const res = await fetch(url, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf || buf.length < 200) return;
-    fs.writeFileSync(full, buf);
-    await runFile(SIPS, ['-Z', '300', '-s', 'format', 'jpeg', '-s', 'formatOptions', '72', full, '--out', small], 6000);
-    const out = fs.readFileSync(small);
-    if (out && out.length > 200) {
-      artDataUri = 'data:image/jpeg;base64,' + out.toString('base64');
-      console.log('[art] 酷狗封面已就绪 ' + Math.round(out.length / 1024) + 'KB');
-      await makeBlur(small);
-    }
-  } catch (e) {
-    console.log('[art] 酷狗封面失败：' + e.message);
-  }
-}
-
 async function sampleMedia() {
   // 刚刚执行过控制指令时，晚到的旧采样会把界面“翻回去”，所以丢弃指令之前就发起的采样
   const startedAt = Date.now();
   // 1) Apple Music：AppleScript 是这台机器上唯一还能读到曲目 / 进度 / 歌词 / 封面的通道
-  const kg = await kugouCurrent();
-  if (kg) {
-    const sig = 'hasSong=' + kg.hasSong + ' playing=' + kg.playing + ' ' + kg.title;
-    if (sig !== kgDbg) { kgDbg = sig; console.log('[kugou] ' + sig); }
-  } else if (kgDbg !== 'none') {
-    kgDbg = 'none';
-    console.log('[kugou] 控制服务未就绪' + (kugouError() ? '（' + kugouError() + '）' : ''));
-  }
   const musicPid = (await run('pgrep -x Music')).trim();
   if (!musicPid && musicDbg !== 'nopid') { musicDbg = 'nopid'; console.log('[music] pgrep 找不到 Music 进程'); }
   if (musicPid) {
@@ -521,8 +477,7 @@ async function sampleMedia() {
     const t = rawMusic.trim();
     if (!t && musicDbg !== 'empty') { musicDbg = 'empty'; console.log('[music] AppleScript 返回空（脚本 ' + MUSIC_SCRIPT + '）'); }
     if (t && musicDbg !== 'ok') { musicDbg = 'ok'; console.log('[music] AppleScript 通道正常：' + t.split('\x1e')[0]); }
-    // Apple Music 在播放时优先；它只是暂停、而酷狗在放时，让酷狗接管
-    if (t && t !== 'stopped' && !(kg && kg.playing && !/playing/i.test((t.split('\x1e')[0] || '')))) {
+    if (t && t !== 'stopped') {
       if (startedAt < lastCmdAt) return;   // 采样开始早于最后一次点击 → 数据已过期，不要覆盖
       const p = t.split('\x1e');
       const st = (p[0] || '').trim();
@@ -556,34 +511,6 @@ async function sampleMedia() {
       };
       return;
     }
-  }
-
-  // 1.5) 酷狗：主程序的本地控制服务（--runserver）能给出实时进度、播放态与封面
-  if (kg && kg.hasSong) {
-    if (startedAt < lastCmdAt) return;
-    const key = ['kugou', kg.title, kg.artist, kg.album].join('|');
-    if (key !== mediaKey) {
-      mediaKey = key;
-      artBlurUri = '';
-      await loadLyrics(key, kg.title, kg.artist, kg.dur, '', false);
-      await artFromKugou(key, kg.mixId);
-      mediaRev += 1;
-    }
-    const playing = !!kg.playing;
-    state.media = {
-      playing,
-      title: kg.title,
-      artist: kg.artist,
-      album: kg.album,
-      dur: kg.dur,
-      pos: kg.pos,
-      rate: playing ? 1 : 0,
-      rev: mediaRev,
-      ts: Date.now(),
-      src: 'kugou',
-      pname: '酷狗音乐',
-    };
-    return;
   }
 
   // 2) 其它播放器：MediaRemote（macOS 26+ 对无签名进程基本都会拒绝，返回空）
@@ -1296,15 +1223,10 @@ const server = http.createServer((req, res) => {
         return;
       }
       if (ok) {
-        const useKugou = !!(state.media && state.media.src === 'kugou');
-        if (useKugou) {
-          await kugouControl(cmd);
-        } else {
-          const musicOn = (await run('pgrep -x Music')).trim();
-          const AS = { play: 'play', pause: 'pause', toggle: 'playpause', playpause: 'playpause', next: 'next track', prev: 'previous track', restart: 'set player position to 0' };
-          if (musicOn) await runFile(OSA, ['-e', 'tell application "Music" to ' + AS[cmd]], 4000);
-          else await runFile(NP, ['cmd', cmd]);
-        }
+        const musicOn = (await run('pgrep -x Music')).trim();
+        const AS = { play: 'play', pause: 'pause', toggle: 'playpause', playpause: 'playpause', next: 'next track', prev: 'previous track', restart: 'set player position to 0' };
+        if (musicOn) await runFile(OSA, ['-e', 'tell application "Music" to ' + AS[cmd]], 4000);
+        else await runFile(NP, ['cmd', cmd]);
         // 乐观更新：下一次推给手机的数据立刻带上新的播放状态，手机端不用等系统回读
         lastCmdAt = Date.now();
         if (state.media) {

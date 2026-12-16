@@ -728,9 +728,49 @@ final class ServiceModel: ObservableObject {
             return
         }
         if agent.present {
-            feedback = on
-                ? "已保存。服务由 LaunchAgent 管理：请在其 plist 中加入 PANEL_BIND=0.0.0.0 与 PANEL_TOKEN=\(lanToken)，再重启服务（本 App 不会改动现有启动项）。"
-                : "已保存。服务由 LaunchAgent 管理，需从其 plist 移除 PANEL_BIND 后重启才生效。"
+            guard agent.owned, agent.ownedPaths.contains(Axiom.userAgentPlist) else {
+                feedback = on
+                    ? "已保存。服务由外部 LaunchAgent 管理：请在其 plist 中加入 PANEL_BIND=0.0.0.0 与 PANEL_TOKEN=\(lanToken)，再重启服务（本 App 不会改动外部启动项）。"
+                    : "已保存。服务由外部 LaunchAgent 管理，需从其 plist 移除 PANEL_BIND 后重启才生效。"
+                return
+            }
+            let plistURL = URL(fileURLWithPath: Axiom.userAgentPlist)
+            let fm = FileManager.default
+            guard let data = try? Data(contentsOf: plistURL),
+                  var plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else {
+                feedback = "无法读取本 App 写入的 LaunchAgent，设置已保存但未生效。"
+                return
+            }
+            var environment = plist["EnvironmentVariables"] as? [String: Any] ?? [:]
+            if on {
+                environment["PANEL_BIND"] = "0.0.0.0"
+                if !lanToken.isEmpty { environment["PANEL_TOKEN"] = lanToken }
+            } else {
+                environment.removeValue(forKey: "PANEL_BIND")
+                environment.removeValue(forKey: "PANEL_TOKEN")
+            }
+            plist["EnvironmentVariables"] = environment
+            busy = true
+            defer { busy = false }
+            do {
+                let updated = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                try updated.write(to: plistURL, options: .atomic)
+                try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: Axiom.userAgentPlist)
+            } catch {
+                feedback = "更新本 App 的 LaunchAgent 失败：\(brief(error.localizedDescription))"
+                return
+            }
+            let result = Launchctl.run(["kickstart", "-k", "gui/\(getuid())/\(Axiom.label)"])
+            refreshAgent()
+            scheduleHealthRefreshes()
+            if result.ok {
+                feedback = on
+                    ? "已按新设置重启服务：iPhone 填 \(ipText):8787，令牌用「复制访问令牌」。"
+                    : "已关闭同一网络监听并重启服务。"
+            } else {
+                feedback = "已更新启动项，但重启服务失败：\(brief(result.message))"
+            }
+            return
         } else if isRunning {
             feedback = on
                 ? "已保存。当前服务为外部进程，需手动以 PANEL_BIND=0.0.0.0 与 PANEL_TOKEN=\(lanToken) 重启。"
