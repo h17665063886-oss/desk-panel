@@ -65,6 +65,7 @@ export function startSync(opts = {}) {
   const COVERS_TMP = path.join(os.tmpdir(), 'deskpanel-covers.json');
   const DEVICE_TMP = path.join(os.tmpdir(), 'deskpanel-device.json');
   let lastPlRev = -1, lastAppsRev = -1, lastIconsRev = -1, lastCtrlRev = -1, lastCoversRev = -1;
+  let lastCtrlPushAt = 0;
   const DEVICE_EVERY = Math.max(3000, Number(opts.deviceEvery || process.env.DEVICE_PULL_MS || 15000));
   let lastDeviceAt = 0;
   let lastDeviceLog = '';
@@ -231,9 +232,12 @@ export function startSync(opts = {}) {
       console.log('[' + stamp() + '] 应用图标已同步：' + Object.keys(ic.icons || {}).length + ' 个');
     }
     const ct = await getJSON(BASE + '/api/controls');
-    if (ct.rev !== lastCtrlRev) {
+    // 音量/静音/亮度至少每 2 秒强制同步一次，即使 rev 没变；
+    // 手在滑杆上拖动时靠状态里的实时值跟手，松手后由这里兜底对齐系统真实状态。
+    if (ct.rev !== lastCtrlRev || Date.now() - lastCtrlPushAt >= 2000) {
       await pushBlob('controls.json', ct, CTRL_TMP);
       lastCtrlRev = ct.rev;
+      lastCtrlPushAt = Date.now();
     }
   }
 

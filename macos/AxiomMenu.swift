@@ -843,7 +843,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
-        NSApp.setActivationPolicy(.accessory)
+        // 作为独立的前台 App 运行：有自己的 Dock 图标、Cmd+Tab 条目和 Stage Manager 舞台，
+        // 不再以 accessory（纯菜单栏代理）身份挂在其他 App 的舞台上。
+        NSApp.setActivationPolicy(.regular)
         let myPID = ProcessInfo.processInfo.processIdentifier
         let bundleID = Bundle.main.bundleIdentifier ?? Axiom.bundleID
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)

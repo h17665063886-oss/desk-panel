@@ -4,7 +4,7 @@
 手机上是一个自签的 iOS App（AXIOM）。**监控数据与控制指令默认走数据线**；也可在 App 的「连接设置」切到**同一网络**（同一 Wi-Fi 下直连 Mac，需在 Mac 端显式开启，见下文）。Mac 侧服务默认只监听本机 `127.0.0.1`。
 
 - 手机端：iOS App `com.juzhi.deskpanel`（自签，Personal Team，**每 7 天需重签一次**）
-- Mac 端：本地采样服务 + 可选数据线同步桥，**同一个 node 进程**（LaunchAgent `com.juzhi.deskpanel.server`，`caffeinate -s` 包着 node），开机自动起来、崩溃自动重拉；另有可选的菜单栏桌面 App（DMG 安装）
+- Mac 端：本地采样服务 + 可选数据线同步桥，**同一个 node 进程**（LaunchAgent `com.juzhi.deskpanel.server`，`caffeinate -s` 包着 node），开机自动起来、崩溃自动重拉；另有可选的桌面 App（主窗口 + 菜单栏，DMG 安装）
 - 实测：iPhone 12 / iOS 27.2；MacBook Air M2 / macOS 27.3
 
 ## 界面预览
@@ -20,7 +20,7 @@
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
 | macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg` | 自带 Node v24.21.0、Mac 服务端、同步桥、重签提醒与 LaunchAgent，约 38 MB |
-| macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg` | 菜单栏桌面 App（内含服务副本，可打开控制面板、启停服务、管理自启动与同一网络连接），可拖拽安装，约 42 MB |
+| macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg` | 桌面 App（主窗口 + 菜单栏，含服务副本，可打开控制面板、启停服务、管理自启动与同一网络连接），可拖拽安装，约 44 MB |
 | iPhone（iOS 17+） | `AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa` | 未签名 Release 包，约 800 KB；不含证书、描述文件或设备 UDID |
 
 校验值在 `dist/SHA256SUMS.txt`；三个包都由 `packaging/` 下的脚本构建（`build.sh` / `build-dmg.sh` / `build-ipa.sh`），可自行重打。
@@ -48,7 +48,7 @@
 
    `~/Library/Application Support/deskpanel` 里是你的 UDID 配置，可按需保留或删除。
 
-### 电脑（Mac）菜单栏桌面 App（DMG）
+### 电脑（Mac）桌面 App（DMG）
 
 1. 双击打开 `AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg`，把 **AXIOM 桌搭监控台.app** 拖进 **Applications**。
 2. App 为 **ad-hoc 签名、未做 Apple Developer ID 签名与公证**，首次打开若被 Gatekeeper 拦住：在“应用程序”里右键点 App →「打开」→ 再点「打开」，或执行：
@@ -57,12 +57,12 @@
    xattr -dr com.apple.quarantine "/Applications/AXIOM 桌搭监控台.app"
    ```
 
-3. 启动后图标出现在菜单栏（没有 Dock 图标）：可“打开控制面板”、启动/停止/重启服务、启用自启动、查看日志。
+3. 启动后直接打开主窗口首页，同时出现在 Dock、Cmd+Tab 与菜单栏；开启前台调度（Stage Manager）时是独立 App，拥有自己的舞台与焦点。菜单栏可“打开控制面板”、启动/停止/重启服务、启用自启动、查看日志。
 4. 它**不会覆盖已有 LaunchAgent**：若机器上已有手工安装或旧 `.pkg` 写入的 `com.juzhi.deskpanel.server.plist`，App 只显示“由其它安装管理（不会覆盖）”，只能通过 `launchctl kickstart` 启动/重启，不能停止或移除。没有 LaunchAgent 时，App 可用内置 Node 自己拉起服务，并可“启用自启动”写入指向 App 内部服务的用户级 LaunchAgent。
 5. 菜单里的 **“允许同一网络连接（iPhone 直连）”** 默认关闭；打开后 App 自动生成访问令牌，并由 App 自管的服务自动带上 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<令牌>` 重启。若服务由既有 LaunchAgent 管理，需手动在该 plist 的 `EnvironmentVariables` 中加入这两个变量后执行 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
 6. 详细行为、`--selftest` 自检与构建方式见 [`macos/README.md`](macos/README.md)。
 
-> 该 DMG 与 `.pkg` 二选一即可；`/Applications/AXIOM DeskPanel/`（pkg 安装的服务目录）和 `AXIOM 桌搭监控台.app`（菜单栏 App）可以同时存在，但都靠同一个 8787 端口和同一组 LaunchAgent 名称，请不要重复启动两个服务。
+> 该 DMG 与 `.pkg` 二选一即可；`/Applications/AXIOM DeskPanel/`（pkg 安装的服务目录）和 `AXIOM 桌搭监控台.app`（桌面 App）可以同时存在，但都靠同一个 8787 端口和同一组 LaunchAgent 名称，请不要重复启动两个服务。
 
 ### 手机（iPhone）安装
 
@@ -106,7 +106,7 @@ iPhone App 容器 Documents/                          iPhone 原生界面（Swif
 desk-panel/
 ├── server.mjs                   # 零依赖采样服务（8787）：CPU/内存/硬盘/网络/电池/媒体
 ├── web/index.html               # 同一套设计的浏览器版（Safari 备用）
-├── macos/                       # macOS 菜单栏 App 源码、Info.plist、说明（DMG 用）
+├── macos/                       # macOS 桌面 App（主窗口 + 菜单栏）源码、Info.plist、说明（DMG 用）
 ├── packaging/                   # macOS .pkg / DMG 与 iOS .ipa 的可复现打包脚本
 ├── ios/                         # iOS App 工程
 │   ├── DeskPanel.xcodeproj
@@ -185,15 +185,15 @@ bash install.sh
 
 界面是原生 SwiftUI 写的（iOS 26 Liquid Glass 材质），不是网页套壳；翻页用系统 `ScrollView` 分页吸附，所以上下滑的惯性、回弹和系统相册一致。
 
-点左上角的状态胶囊（“数据线”/“同一网络”/“未连接”）可打开「连接设置」：切换 数据线 / 同一网络、填写 Mac IP 与访问令牌，并查看本机型号、系统与名称；设置保存在手机本地（UserDefaults）。
+左上角的状态胶囊（“数据线”/“同一网络”/“未连接”）只负责显示状态；旁边的齿轮按钮打开「连接设置」：切换 数据线 / 同一网络、填写 Mac IP 与访问令牌，并查看本机型号、系统与名称；设置保存在手机本地（UserDefaults）。
 
 **第 1 页 · 数据看板**
 
 | 区域 | 内容 |
 | --- | --- |
-| 顶部 | 左「● 数据线 / 同一网络」（断开时变红字「未连接」；点它打开连接设置）、右中文日期 |
-| 主时钟 | 大号时间 + 秒；下面开机时长、负载、主机名；若 Mac 上报了型号，再显示一行「Mac · 型号」 |
-| 卡片 | CPU（曲线）、内存、硬盘容量、网络速率（14pt 高的细曲线，只显示总速率、不占上下行副行，六卡外框与底边对齐）、电池、芯片与系统；六张卡等大、数字与单位按列对齐 |
+| 顶部 | 左「● 数据线 / 同一网络」（断开时变红字「未连接」）与单独的齿轮设置按钮、右中文日期 |
+| 主时钟 | 大号时间 + 秒；若 Mac 上报了型号，下面显示一行「Mac · 型号」（不再显示开机时长、负载、主机名小字） |
+| 卡片 | CPU（曲线）、内存、硬盘容量、网络速率（14pt 高的细曲线，只显示总速率、不占上下行副行，六卡外框与底边对齐）、电池、芯片与系统；六张卡等大、数字与单位按列对齐。六张液态玻璃卡片支持控制中心式拖拽：按下高亮抬升、横向跟手、松手弹簧回弹，纵向手势仍交给翻页 |
 | 迷你播放条 | 封面、曲名、艺人、播放暂停键；**点条进入播放页** |
 
 **第 2 页 · 播放页**
@@ -212,13 +212,13 @@ bash install.sh
 
 | 区域 | 内容 |
 | --- | --- |
-| 左上 | 「● 数据线 / 同一网络」状态灯（点它可打开连接设置）、页面标题 |
+| 左上 | 「● 数据线 / 同一网络」状态灯、单独的齿轮设置按钮、页面标题 |
 | 右上 | 大号时间 + 中文日期（这一页不用回首页也能看时间） |
-| 控件 | 音量滑杆、屏幕亮度滑杆、静音开关 —— **都是真的在调 Mac**，不是面板里的假效果；全部经数据线写 `cmd.json`；Mac 侧数值变化后约 1 秒内手机滑杆与百分比自动对齐 |
+| 控件 | 音量滑杆、屏幕亮度滑杆、静音开关 —— **都是真的在调 Mac**，不是面板里的假效果；全部经数据线写 `cmd.json`；Mac 侧数值变化后约 2 秒内手机滑杆与百分比自动对齐 |
 | 左下 | **常用应用**：6 个快捷启动位，点图标直接在 Mac 上启动对应 App；点「编辑 ›」可从全部应用里挑，最多 6 个，按点选顺序排列，存在手机本地（`@AppStorage`） |
 | 右下 | CPU / 内存 / 网络迷你监控，压暗浮动在控件旁 |
 
-滑杆拖动期间约每 50 毫秒把最新值写进 `cmd.json`；同步桥收到控制指令后会连续快轮询，一个来回约 0.3–0.5 秒。Mac 侧只用串行队列执行每个控件的**最新值**，不排队。松手后再写一次最终值，并每秒回读 Mac 实际值（所以滑杆最后停在哪，Mac 就是哪个值）。
+滑杆拖动期间约每 50 毫秒把最新值写进 `cmd.json`；同步桥收到控制指令后会连续快轮询，一个来回约 0.3–0.5 秒。Mac 侧只用串行队列执行每个控件的**最新值**，不排队。松手后再写一次最终值；服务每秒回读 Mac 实际值，同步桥至少每 2 秒把最新控件状态推给手机（rev 变化时立即推），手机只本地同步滑杆/开关状态，不会把同步值再回传给 Mac（所以滑杆最后停在哪，Mac 就是哪个值）。
 
 应用列表来自 Mac 上 `/Applications` 与 `~/Applications` 里有 `CFBundleIdentifier` 的 App；系统 App 默认不扫（几十个图标会把数据线通道撑大），只把 `/System/Applications/Music.app` 作为例外加入，显示名写作 **Apple Music**。新装 App 最多 10 分钟后出现（当前 48 个，含 Apple Music）。图标由 Mac 侧压到 64px 再同步，48 个约 310KB，只在列表变化时重传。
 
@@ -260,7 +260,7 @@ desk-panel/lyrics/夜空中最亮的星 - 逃跑计划.lrc   ← 同名两首时
 数据线模式：数据线松了 / 手机锁屏输密码后中断 / Mac 睡眠 —— `state.json` 超过 12 秒没有更新就会自动变为红点 +「未连接」，恢复连接后自动变回「数据线」；iOS 解锁后会自动恢复，睡眠唤醒后等 2–3 秒。同一网络模式：检查手机与 Mac 是否在同一个 Wi-Fi、Mac IP/令牌是否填对、Mac 服务是否已用 `PANEL_BIND=0.0.0.0` 重启；连续请求失败后同样显示「未连接」。
 
 **同一网络模式连不上（或设置里没有反应）**
-1. Mac 端默认只监听 `127.0.0.1`。用菜单栏 App 自管服务时，打开“允许同一网络连接（iPhone 直连）”会自动按 `PANEL_BIND=0.0.0.0` 和 `PANEL_TOKEN=<令牌>` 重启；若服务由 LaunchAgent 管理（含手工 plist / 旧 pkg），需手动在这份 plist 的 `EnvironmentVariables` 加入：
+1. Mac 端默认只监听 `127.0.0.1`。用桌面 App 自管服务时，打开“允许同一网络连接（iPhone 直连）”会自动按 `PANEL_BIND=0.0.0.0` 和 `PANEL_TOKEN=<令牌>` 重启；若服务由 LaunchAgent 管理（含手工 plist / 旧 pkg），需手动在这份 plist 的 `EnvironmentVariables` 加入：
 
    ```xml
    <key>PANEL_BIND</key><string>0.0.0.0</string>
@@ -322,7 +322,7 @@ tail -2 /tmp/deskpanel-sync.log   # 出现「指令 ping 已执行」即反向�
 
 **Mac 端**（任选其一）：
 
-- 用菜单栏 App（DMG）自管服务：打开菜单里的 **允许同一网络连接（iPhone 直连）**，App 自动生成令牌并重启内置服务；菜单里可“复制访问令牌”。
+- 用桌面 App（DMG）自管服务：打开菜单里的 **允许同一网络连接（iPhone 直连）**，App 自动生成令牌并重启内置服务；菜单里可“复制访问令牌”。
 - 手工/LaunchAgent 方式：在对应 plist 的 `EnvironmentVariables` 加入 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<你的令牌>`（建议必填，否则同一 Wi-Fi 下任何设备都能读取数据并调音量/亮度/启动 App），然后 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。源码直接运行时也可 `PANEL_BIND=0.0.0.0 PANEL_TOKEN=xxx node server.mjs`。
 
 **设备型号**：

@@ -5,7 +5,7 @@
 - 应用版本占位：`1.0.0`
 - Bundle ID：`com.juzhi.deskpanel.mac`
 - 最低系统：macOS 13.0（MenuBarExtra），仅 Apple Silicon（arm64）
-- 形态：`LSUIElement` 菜单栏常驻 + 主窗口首页（无 Dock 图标；关闭主窗口后菜单栏继续运行），菜单栏图标为 SF Symbol `bolt.horizontal.circle.fill`
+- 形态：前台桌面 App（Dock 图标、Cmd+Tab 条目、Stage Manager 独立舞台与焦点）+ 菜单栏常驻 + 主窗口首页；关闭主窗口后菜单栏继续运行，菜单栏图标为 SF Symbol `bolt.horizontal.circle.fill`
 
 ## 目录结构
 
@@ -15,7 +15,7 @@
 AXIOM 桌搭监控台.app/
 ├── Contents/
 │   ├── Info.plist
-│   ├── MacOS/AXIOM DeskPanel              # 菜单栏应用主程序（SwiftUI，arm64）
+│   ├── MacOS/AXIOM DeskPanel              # 桌面应用主程序（主窗口 + 菜单栏，SwiftUI，arm64）
 │   └── Resources/
 │       ├── AppIcon.icns                   # 由 iOS 应用图标 AppIcon.png 生成
 │       └── service/                       # 应用内置服务副本（App 自管时使用）
@@ -42,10 +42,10 @@ AXIOM 桌搭监控台.app/
 
 ### 主窗口首页
 
-- 启动 App 即打开 `AXIOM 桌搭监控台` 主窗口（初始 1040×760，最小 900×620，自动记忆窗口位置）；关闭窗口不退出 App。
+- 启动 App 即打开 `AXIOM 桌搭监控台` 主窗口（初始 1040×760，最小 900×620，自动记忆窗口位置）；同时作为普通前台 App 出现在 Dock、Cmd+Tab 和 Stage Manager 的独立舞台；关闭窗口不退出 App。
 - 首页每 2 秒读取 `http://127.0.0.1:8787/api/stats`（已开启同一网络连接并设置令牌时自动附带令牌），展示 CPU / 内存 / 硬盘 / 电池、本机型号与系统、已登记 iPhone 信息。
 - 首页提供本地服务状态与「打开控制面板 / 启动 / 重启」、同一网络开关与地址/令牌复制、自启动开关、服务日志 / GitHub / 网页控制面板 / 退出应用等入口。
-- 菜单栏的 **“显示主页面”** 可重新打开主窗口；App 在后台被再次打开（Finder / Spotlight / Dock 重新打开事件）时也会显示主窗口。
+- 菜单栏的 **“显示主页面”** 或点击 Dock 图标可重新打开主窗口；App 在后台被再次打开（Finder / Spotlight / Dock 重新打开事件）时也会显示主窗口。
 
 ### 启动 / 停止 / 重启
 
@@ -156,7 +156,7 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
      xattr -dr com.apple.quarantine "/Applications/AXIOM 桌搭监控台.app"
      ```
 
-3. 启动后直接打开主窗口首页，同时图标出现在菜单栏（没有 Dock 图标）。
+3. 启动后直接打开主窗口首页，同时以普通前台 App 出现在 Dock 与 Cmd+Tab，图标也出现在菜单栏。
 
 > 若把 App 放到 `/Applications` 以外、之后再移动它：之前写入的 LaunchAgent 仍引用旧路径，会被判定为“由其它安装管理（不会覆盖）”。此时请手工 `launchctl bootout gui/$(id -u)/com.juzhi.deskpanel.server` 并删除 `~/Library/LaunchAgents/com.juzhi.deskpanel.server.plist`，再从新位置重新“启用自启动”。
 

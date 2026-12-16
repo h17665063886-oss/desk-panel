@@ -1090,7 +1090,8 @@ const server = http.createServer((req, res) => {
       netHist: state.netHist,
       battery: state.battery,
       media: state.media,
-      ctl: CTRL,
+      // 保留扁平字段兼容网页；rev/vals 供手机端去重与解码。
+      ctl: { ...CTRL, rev: ctrlRev, vals: CTRL },
       chip: state.chip,
       osver: state.osver || '',
       uptime: os.uptime(),

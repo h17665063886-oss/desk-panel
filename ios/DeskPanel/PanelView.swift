@@ -13,10 +13,27 @@ struct CtlVals: Decodable { var volume: Double?; var muted: Bool?; var brightnes
 struct CtlInfo: Decodable {
     var rev: Int?
     var vals: CtlVals?
-    var volume: Double? { vals?.volume }
-    var muted: Bool? { vals?.muted }
-    var brightness: Double? { vals?.brightness }
-    var ok: Bool? { vals?.ok }
+    private var flatVolume: Double?
+    private var flatMuted: Bool?
+    private var flatBrightness: Double?
+    private var flatOK: Bool?
+    var volume: Double? { vals?.volume ?? flatVolume }
+    var muted: Bool? { vals?.muted ?? flatMuted }
+    var brightness: Double? { vals?.brightness ?? flatBrightness }
+    var ok: Bool? { vals?.ok ?? flatOK }
+
+    enum CodingKeys: String, CodingKey { case rev, vals, volume, muted, brightness, ok }
+
+    /// `/api/controls` 用嵌套的 vals；`/api/stats` 用扁平字段，两者都兼容。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rev = try c.decodeIfPresent(Int.self, forKey: .rev)
+        vals = try c.decodeIfPresent(CtlVals.self, forKey: .vals)
+        flatVolume = try c.decodeIfPresent(Double.self, forKey: .volume)
+        flatMuted = try c.decodeIfPresent(Bool.self, forKey: .muted)
+        flatBrightness = try c.decodeIfPresent(Double.self, forKey: .brightness)
+        flatOK = try c.decodeIfPresent(Bool.self, forKey: .ok)
+    }
 }
 
 enum UI {
@@ -410,7 +427,10 @@ final class PanelStore: ObservableObject {
             icons = out
         }
         if let p: Playlist = read("playlist.json", as: Playlist.self) { playlist = p }
-        if let c: CtlInfo = read("controls.json", as: CtlInfo.self) { controls = c }
+        if let c: CtlInfo = read("controls.json", as: CtlInfo.self) {
+            // state.json 的 ctl 更新(rev 更大)时，不让旧的 controls.json 把它盖回去。
+            if (c.rev ?? 0) >= (controls?.rev ?? -1) { controls = c }
+        }
         if let cv: CoversFile = read("covers.json", as: CoversFile.self),
            let map = cv.covers, (cv.rev ?? 0) != lastCoversRev {
             lastCoversRev = cv.rev ?? 0
@@ -822,41 +842,72 @@ struct StatCard<Content: View>: View {
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel(22)
-        .liquidGlassDrag()
+        .liquidGlassDrag(accent: accent)
     }
 }
 
-/// 液态玻璃数据卡的原生拖拽动效：横向拖动时跟手抬升，松手后弹簧回弹。
-/// 使用 simultaneousGesture，让以纵向为主的手势继续交给外层翻页 ScrollView。
+/// 液态玻璃数据卡的原生拖拽动效：类似 iOS 控制中心，按下即高亮抬升，
+/// 横向拖动完全跟手，松手后弹簧回弹；纵向手势继续交给外层翻页 ScrollView。
 private struct LiquidGlassDrag: ViewModifier {
+    var accent: Color
     @State private var dragOffset: CGSize = .zero
     @State private var isDragging = false
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+    }
+
     func body(content: Content) -> some View {
         content
+            .overlay {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [.white.opacity(0.26), .white.opacity(0.08), .white.opacity(0.01)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .opacity(isDragging ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape
+                    .stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.9), .white.opacity(0.15), accent.opacity(0.65)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.2
+                    )
+                    .opacity(isDragging ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
             .offset(dragOffset)
-            .scaleEffect(isDragging ? 1.035 : 1)
-            .rotationEffect(.degrees(isDragging ? Double(dragOffset.width / 36) : 0))
-            .shadow(color: .black.opacity(isDragging ? 0.26 : 0),
-                    radius: isDragging ? 18 : 0, x: 0, y: isDragging ? 10 : 0)
+            .scaleEffect(isDragging ? 1.045 : 1)
+            .shadow(color: .black.opacity(isDragging ? 0.38 : 0),
+                    radius: isDragging ? 26 : 0, x: 0, y: isDragging ? 16 : 0)
+            .shadow(color: accent.opacity(isDragging ? 0.30 : 0),
+                    radius: isDragging ? 24 : 0)
             .zIndex(isDragging ? 1 : 0)
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(shape)
             .simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        let t = value.translation
                         if !isDragging {
-                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            guard abs(t.width) > 4, abs(t.width) > abs(t.height) * 0.9 else { return }
+                            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.75)
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.74)) {
                                 isDragging = true
                             }
                         }
-                        dragOffset = CGSize(width: value.translation.width,
-                                            height: value.translation.height * 0.12)
+                        dragOffset = CGSize(width: t.width, height: t.height)
                     }
                     .onEnded { _ in
                         guard isDragging else { return }
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.72)) {
+                        withAnimation(.spring(response: 0.46, dampingFraction: 0.58, blendDuration: 0)) {
                             dragOffset = .zero
                             isDragging = false
                         }
@@ -866,8 +917,8 @@ private struct LiquidGlassDrag: ViewModifier {
 }
 
 extension View {
-    fileprivate func liquidGlassDrag() -> some View {
-        modifier(LiquidGlassDrag())
+    fileprivate func liquidGlassDrag(accent: Color) -> some View {
+        modifier(LiquidGlassDrag(accent: accent))
     }
 }
 
@@ -2155,12 +2206,17 @@ struct ControlPage: View {
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .monospacedDigit()
             }
-            Toggle("", isOn: $muted)
-                .labelsHidden()
-                .tint(T.cyan)
-                .onChange(of: muted) { _, v in
+            // 用自定义 Binding：只有用户拨动开关才下发命令；
+            // sync() 从 Mac 同步状态时只改本地 muted，不会把旧值回传给 Mac。
+            Toggle("", isOn: Binding(
+                get: { muted },
+                set: { v in
+                    muted = v
                     store.send(["t": "ctl", "id": "mute", "v": v ? 1 : 0])
                 }
+            ))
+                .labelsHidden()
+                .tint(T.cyan)
         }
         .padding(16)
         .glassPanel(20)
