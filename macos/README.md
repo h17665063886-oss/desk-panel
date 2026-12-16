@@ -1,11 +1,11 @@
-# AXIOM 桌搭监控台 · macOS 菜单栏应用
+# AXIOM 桌搭监控台 · macOS 桌面应用（主窗口 + 菜单栏）
 
-`AXIOM 桌搭监控台.app` 是 AXIOM 桌搭小屏项目的 Mac 菜单栏入口：它本身不采样、不监听端口，只负责探测本机服务（`http://127.0.0.1:8787/healthz`）、打开控制面板、启停本机服务、管理自启动 LaunchAgent，并可选开启同一网络连接。真正的服务仍然由仓库根目录的 `server.mjs`（Node）提供。
+`AXIOM 桌搭监控台.app` 是 AXIOM 桌搭小屏项目的 Mac 桌面入口：启动后直接打开主窗口首页，展示本机实时状态（CPU / 内存 / 硬盘 / 电池、已登记 iPhone、局域网开关、自启动与工具入口），同时在菜单栏提供轻量控制（探测本机服务 `http://127.0.0.1:8787/healthz`、打开控制面板、启停本机服务、管理自启动 LaunchAgent），并可选开启同一网络连接。它本身不采样、不监听端口；真正的服务仍然由仓库根目录的 `server.mjs`（Node）提供。
 
 - 应用版本占位：`1.0.0`
 - Bundle ID：`com.juzhi.deskpanel.mac`
 - 最低系统：macOS 13.0（MenuBarExtra），仅 Apple Silicon（arm64）
-- 形态：`LSUIElement` 菜单栏应用（无 Dock 图标、无主窗口），图标为 SF Symbol `bolt.horizontal.circle.fill`
+- 形态：`LSUIElement` 菜单栏常驻 + 主窗口首页（无 Dock 图标；关闭主窗口后菜单栏继续运行），菜单栏图标为 SF Symbol `bolt.horizontal.circle.fill`
 
 ## 目录结构
 
@@ -28,7 +28,8 @@ AXIOM 桌搭监控台.app/
 
 源码：
 
-- `macos/AxiomMenu.swift` — 单文件 SwiftUI `@main` + `MenuBarExtra`（`.menuBarExtraStyle(.menu)`）应用
+- `macos/AxiomHomeView.swift` — 主窗口首页 SwiftUI 视图（实时状态、服务控制、同网连接与工具入口）
+- `macos/AxiomMenu.swift` — SwiftUI `@main` + `MenuBarExtra`（`.menuBarExtraStyle(.menu)`）应用，并负责主窗口入口与菜单控制
 - `macos/Info.plist` — 应用 Info.plist 源文件（打包时由 PlistBuddy 写入 `VERSION`）
 - `packaging/macos/build-dmg.sh` — 生成可拖拽安装的 `.dmg`
 
@@ -38,6 +39,13 @@ AXIOM 桌搭监控台.app/
 
 - 通过（HTTP 200）显示 **“服务运行中 · 8787”**；否则显示 **“服务未运行”**。
 - 同时显示管理状态：**“由 LaunchAgent 管理”** / “由 App 管理（子进程）” / “由外部进程运行（不受本 App 控制）” / “未启动”。
+
+### 主窗口首页
+
+- 启动 App 即打开 `AXIOM 桌搭监控台` 主窗口（初始 1040×760，最小 900×620，自动记忆窗口位置）；关闭窗口不退出 App。
+- 首页每 2 秒读取 `http://127.0.0.1:8787/api/stats`（已开启同一网络连接并设置令牌时自动附带令牌），展示 CPU / 内存 / 硬盘 / 电池、本机型号与系统、已登记 iPhone 信息。
+- 首页提供本地服务状态与「打开控制面板 / 启动 / 重启」、同一网络开关与地址/令牌复制、自启动开关、服务日志 / GitHub / 网页控制面板 / 退出应用等入口。
+- 菜单栏的 **“显示主页面”** 可重新打开主窗口；App 在后台被再次打开（Finder / Spotlight / Dock 重新打开事件）时也会显示主窗口。
 
 ### 启动 / 停止 / 重启
 
@@ -125,8 +133,8 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
 
 脚本流程（`set -euo pipefail`，自行定位仓库根目录，`mktemp -d` + `trap` 清理临时构建目录，可重复运行）：
 
-1. 校验 `NODE_BIN` 可执行且 `process.arch == arm64`，校验 `macos/AxiomMenu.swift`、`macos/Info.plist`、iOS AppIcon 源图、`server.mjs`、`tools/`、`web/`、`lyrics/` 存在。
-2. 用 `xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos13.0` 编译 `Contents/MacOS/AXIOM DeskPanel`。
+1. 校验 `NODE_BIN` 可执行且 `process.arch == arm64`，校验 `macos/AxiomHomeView.swift`、`macos/AxiomMenu.swift`、`macos/Info.plist`、iOS AppIcon 源图、`server.mjs`、`tools/`、`web/`、`lyrics/` 存在。
+2. 用 `xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos13.0 macos/AxiomHomeView.swift macos/AxiomMenu.swift` 编译 `Contents/MacOS/AXIOM DeskPanel`。
 3. 基于 `macos/Info.plist` 用 `PlistBuddy` 写 `CFBundleShortVersionString`（`VERSION`）与 `CFBundleVersion=1`，`plutil -lint` 校验。
 4. 从 1024×1024 的 `ios/DeskPanel/Assets.xcassets/AppIcon.appiconset/AppIcon.png` 用 `sips` 生成 16/32/128/256/512 及 @2x 的 `AppIcon.iconset`，`iconutil -c icns` 得到 `Contents/Resources/AppIcon.icns`。
 5. 组装 `Contents/Resources/service/`：`node`（复制 `NODE_BIN`）、`server.mjs`、整个 `tools/`（跳过 `node_modules`）、`web/`、`lyrics/`、本说明 `README.md`、`licenses/Node.js-NOTICE.txt`（写明 Node 版本、MIT、第三方组件说明与上游 LICENSE 链接；若 Node 发行目录带 `LICENSE` 则另存 `Node.js-LICENSE.txt`）。
@@ -148,7 +156,7 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
      xattr -dr com.apple.quarantine "/Applications/AXIOM 桌搭监控台.app"
      ```
 
-3. 启动后图标出现在菜单栏（没有 Dock 图标）。
+3. 启动后直接打开主窗口首页，同时图标出现在菜单栏（没有 Dock 图标）。
 
 > 若把 App 放到 `/Applications` 以外、之后再移动它：之前写入的 LaunchAgent 仍引用旧路径，会被判定为“由其它安装管理（不会覆盖）”。此时请手工 `launchctl bootout gui/$(id -u)/com.juzhi.deskpanel.server` 并删除 `~/Library/LaunchAgents/com.juzhi.deskpanel.server.plist`，再从新位置重新“启用自启动”。
 

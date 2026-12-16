@@ -822,6 +822,52 @@ struct StatCard<Content: View>: View {
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel(22)
+        .liquidGlassDrag()
+    }
+}
+
+/// 液态玻璃数据卡的原生拖拽动效：横向拖动时跟手抬升，松手后弹簧回弹。
+/// 使用 simultaneousGesture，让以纵向为主的手势继续交给外层翻页 ScrollView。
+private struct LiquidGlassDrag: ViewModifier {
+    @State private var dragOffset: CGSize = .zero
+    @State private var isDragging = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(dragOffset)
+            .scaleEffect(isDragging ? 1.035 : 1)
+            .rotationEffect(.degrees(isDragging ? Double(dragOffset.width / 36) : 0))
+            .shadow(color: .black.opacity(isDragging ? 0.26 : 0),
+                    radius: isDragging ? 18 : 0, x: 0, y: isDragging ? 10 : 0)
+            .zIndex(isDragging ? 1 : 0)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        if !isDragging {
+                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                isDragging = true
+                            }
+                        }
+                        dragOffset = CGSize(width: value.translation.width,
+                                            height: value.translation.height * 0.12)
+                    }
+                    .onEnded { _ in
+                        guard isDragging else { return }
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.72)) {
+                            dragOffset = .zero
+                            isDragging = false
+                        }
+                    }
+            )
+    }
+}
+
+extension View {
+    fileprivate func liquidGlassDrag() -> some View {
+        modifier(LiquidGlassDrag())
     }
 }
 
@@ -1048,12 +1094,6 @@ struct DashboardPage: View {
         return f.string(from: Date())
     }
 
-    private var uptimeText: String {
-        guard let u = store.stats?.uptime else { return "—" }
-        let d = Int(u) / 86400, h = (Int(u) % 86400) / 3600
-        return d > 0 ? "\(d) 天 \(h) 小时" : "\(h) 小时"
-    }
-
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
@@ -1061,9 +1101,9 @@ struct DashboardPage: View {
             let c = clock
 
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-
+                HStack(spacing: 8) {
                     LinkChip(store: store)
+                    SettingsButton(store: store)
                     Spacer()
                     Text(dateText)
                         .font(.system(size: 12))
@@ -1109,16 +1149,6 @@ struct DashboardPage: View {
                     .foregroundStyle(T.faint)
                     .padding(.top, 12)
             }
-            HStack(spacing: 8) {
-                Text("已运行 \(uptimeText)")
-                Text("·").foregroundStyle(T.faint)
-                Text("负载 " + String(format: "%.1f", store.stats?.load?.first ?? 0))
-                Text("·").foregroundStyle(T.faint)
-                Text(store.stats?.host ?? "—")
-            }
-            .font(.system(size: 11.5))
-            .foregroundStyle(T.dim)
-
             if let mac = store.macModelLine {
                 HStack(spacing: 4) {
                     Image(systemName: "laptopcomputer").font(.system(size: 9.5))
@@ -1262,26 +1292,38 @@ struct LinkChip: View {
     private var on: Bool { store.connected }
 
     var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
+                .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
+            Text(store.linkLabel)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 12)
+        // 与右侧 32×32 的 SettingsButton 保持等高，顶部栏两个控件才能中心对齐。
+        .frame(height: 32)
+        .glassPill()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("连接状态：\(store.linkLabel)")
+    }
+}
+
+struct SettingsButton: View {
+    @ObservedObject var store: PanelStore
+
+    var body: some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             store.showConnSheet = true
         } label: {
-            HStack(spacing: 6) {
-                Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
-                    .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
-                Text(store.linkLabel)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.42))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glassPill()
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 32, height: 32)
+                .glassPill()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("连接设置：\(store.linkLabel)")
+        .accessibilityLabel("打开设置")
     }
 }
 
@@ -1300,141 +1342,42 @@ struct ConnectionSettingsView: View {
     var body: some View {
         ZStack {
             T.bg.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("连接设置").font(.system(size: 24, weight: .semibold))
-                            Text("选择手机和 Mac 之间的数据通道").font(.system(size: 12)).foregroundStyle(T.dim)
-                        }
-                        Spacer()
-                        Button("完成") { dismiss() }
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(T.cyan)
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .glassPill()
-                    }
+            GeometryReader { geo in
+                let landscape = geo.size.width > geo.size.height
+                ScrollView {
+                    VStack(alignment: .leading, spacing: landscape ? 12 : 16) {
+                        header(landscape: landscape)
 
-                    // 当前模式 / 连接状态
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Circle().fill(store.connected ? T.mint : T.pink)
-                                .frame(width: 8, height: 8)
-                                .shadow(color: (store.connected ? T.mint : T.pink).opacity(0.8), radius: 4)
-                            Text("当前：\(store.connMode.title) · \(store.connected ? "在线" : "未连接")")
-                                .font(.system(size: 14, weight: .semibold))
-                            Spacer()
-                        }
-                        Text(store.connMode == .lan
-                             ? (store.lanIP.isEmpty ? "尚未填写 Mac IP" : "Mac \(store.lanIP):8787")
-                             : "通过数据线同步文件（Documents/）")
-                            .font(.system(size: 12))
-                            .foregroundStyle(T.dim)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassPanel(20)
-
-                    // 选择连接方式
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("连接方式").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
-                        Picker("连接方式", selection: $draftMode) {
-                            Text("数据线").tag(ConnMode.usb)
-                            Text("同一网络").tag(ConnMode.lan)
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: draftMode) { _, _ in errorText = "" }
-
-                        if draftMode == .lan {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Mac IP 地址").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
-                                TextField("例如 192.168.1.10", text: $draftIP)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .keyboardType(.numbersAndPunctuation)
-                                    .font(.system(size: 16, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12).padding(.vertical, 11)
-                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
-
-                                Text("访问令牌（可选）").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
-                                TextField("Mac 设置了 PANEL_TOKEN 时填写", text: $draftToken)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .font(.system(size: 15, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12).padding(.vertical, 11)
-                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
-
-                                if let lan = store.stats?.lanIp, !lan.isEmpty {
-                                    HStack(spacing: 8) {
-                                        Text("Mac 报告的局域网 IP：\(lan)")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(T.dim)
-                                        Spacer(minLength: 6)
-                                        Button("填入") { draftIP = lan }
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(T.cyan)
-                                            .buttonStyle(.plain)
-                                    }
+                        if landscape {
+                            // 横屏使用双列布局，充分利用宽度并保留滚动兜底，避免内容被裁切。
+                            HStack(alignment: .top, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    statusCard
+                                    methodCard
                                 }
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                                Text("Mac 端需以 PANEL_BIND=0.0.0.0 启动；若设置了 PANEL_TOKEN，请把同一个令牌填在上面。手机与 Mac 要连同一个 Wi-Fi。")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(T.faint)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                VStack(alignment: .leading, spacing: 12) {
+                                    if !errorText.isEmpty { errorLabel }
+                                    saveButton
+                                    deviceCard
+                                }
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
                             }
-                            .padding(.top, 2)
                         } else {
-                            Text("保持原有文件通道：Mac 的 usb-sync 通过数据线读写 App 的 Documents/ 目录。")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(T.faint)
-                                .fixedSize(horizontal: false, vertical: true)
+                            statusCard
+                            methodCard
+                            if !errorText.isEmpty { errorLabel }
+                            saveButton
+                            deviceCard
                         }
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassPanel(20)
-
-                    if !errorText.isEmpty {
-                        Text(errorText).font(.system(size: 12, weight: .medium)).foregroundStyle(T.pink)
-                    }
-
-                    Button {
-                        apply()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                            Text("保存并应用").font(.system(size: 14, weight: .semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(
-                            LinearGradient(colors: [Color(red: 0.36, green: 0.78, blue: 1.0), Color(red: 0.62, green: 0.52, blue: 1.0)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
-                        .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.10))
-                    }
-                    .buttonStyle(.plain)
-
-                    // 本机信息
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text("本机").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
-                        if let d = deviceInfo {
-                            infoRow("型号", "iphone", "\(d.model) · \(d.identifier)")
-                            infoRow("系统", "gearshape.2", d.os)
-                            infoRow("名称", "tag", d.name)
-                        }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassPanel(20)
+                    .padding(.horizontal, landscape ? 28 : 20)
+                    .padding(.vertical, landscape ? 14 : 20)
+                    .frame(maxWidth: 960, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .padding(20)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .onAppear {
@@ -1446,6 +1389,157 @@ struct ConnectionSettingsView: View {
                 loaded = true
             }
         }
+    }
+
+    private func header(landscape: Bool) -> some View {
+        // 「完成」与标题首行顶部对齐，不再相对两行标题整体居中而显得下坠。
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("连接设置")
+                    .font(.system(size: landscape ? 21 : 24, weight: .semibold))
+                Text("选择手机和 Mac 之间的数据通道")
+                    .font(.system(size: 12))
+                    .foregroundStyle(T.dim)
+            }
+            Spacer(minLength: 8)
+            Button("完成") { dismiss() }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(T.cyan)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .glassPill()
+                .padding(.top, 1)
+        }
+    }
+
+    // 当前模式 / 连接状态
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle().fill(store.connected ? T.mint : T.pink)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: (store.connected ? T.mint : T.pink).opacity(0.8), radius: 4)
+                Text("当前：\(store.connMode.title) · \(store.connected ? "在线" : "未连接")")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer(minLength: 4)
+            }
+            Text(store.connMode == .lan
+                 ? (store.lanIP.isEmpty ? "尚未填写 Mac IP" : "Mac \(store.lanIP):8787")
+                 : "通过数据线同步文件（Documents/）")
+                .font(.system(size: 12))
+                .foregroundStyle(T.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(20)
+    }
+
+    // 选择连接方式
+    private var methodCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("连接方式").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
+            Picker("连接方式", selection: $draftMode) {
+                Text("数据线").tag(ConnMode.usb)
+                Text("同一网络").tag(ConnMode.lan)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: draftMode) { _, _ in errorText = "" }
+
+            if draftMode == .lan {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Mac IP 地址").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
+                    TextField("例如 192.168.1.10", text: $draftIP)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.numbersAndPunctuation)
+                        .font(.system(size: 16, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 11)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                    Text("访问令牌（可选）").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
+                    TextField("Mac 设置了 PANEL_TOKEN 时填写", text: $draftToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(size: 15, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 11)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                    if let lan = store.stats?.lanIp, !lan.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("Mac 报告的局域网 IP：\(lan)")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(T.dim)
+                            Spacer(minLength: 6)
+                            Button("填入") { draftIP = lan }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(T.cyan)
+                                .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text("Mac 端需以 PANEL_BIND=0.0.0.0 启动；若设置了 PANEL_TOKEN，请把同一个令牌填在上面。手机与 Mac 要连同一个 Wi-Fi。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(T.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 2)
+            } else {
+                Text("保持原有文件通道：Mac 的 usb-sync 通过数据线读写 App 的 Documents/ 目录。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(T.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .glassPanel(20)
+    }
+
+    private var errorLabel: some View {
+        Text(errorText)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(T.pink)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var saveButton: some View {
+        Button {
+            apply()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                Text("保存并应用").font(.system(size: 14, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(
+                LinearGradient(colors: [Color(red: 0.36, green: 0.78, blue: 1.0), Color(red: 0.62, green: 0.52, blue: 1.0)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // 本机信息
+    private var deviceCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("本机").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
+            if let d = deviceInfo {
+                infoRow("型号", "iphone", "\(d.model) · \(d.identifier)")
+                infoRow("系统", "gearshape.2", d.os)
+                infoRow("名称", "tag", d.name)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(20)
     }
 
     private func infoRow(_ title: String, _ icon: String, _ value: String) -> some View {
@@ -1546,8 +1640,9 @@ struct PlayerPage: View {
             let pad: CGFloat = landscape ? 22 : 20
 
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     LinkChip(store: store)
+                    SettingsButton(store: store)
                     Spacer()
                     Text("NOW PLAYING")
                         .font(.system(size: 10, weight: .semibold))
@@ -2031,7 +2126,10 @@ struct ControlPage: View {
     private func header(landscape: Bool) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
-                LinkChip(store: store)
+                HStack(spacing: 8) {
+                    LinkChip(store: store)
+                    SettingsButton(store: store)
+                }
                 Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold))
                 Text("音量 · 亮度 · 静音").font(.system(size: 12)).foregroundStyle(T.dim)
             }
@@ -2127,7 +2225,10 @@ struct AppsPage: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
-                        LinkChip(store: store)
+                        HStack(spacing: 8) {
+                            LinkChip(store: store)
+                            SettingsButton(store: store)
+                        }
                         Text("应用").font(.system(size: 26, weight: .semibold))
                         Text("点按启动").font(.system(size: 12)).foregroundStyle(T.dim)
                     }

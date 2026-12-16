@@ -1,12 +1,13 @@
 // AXIOM 桌搭监控台 · macOS 菜单栏应用
 //
-// 单文件 SwiftUI App（MenuBarExtra）+ 少量 AppKit 辅助：
+// SwiftUI App（MenuBarExtra + 主窗口首页）+ 少量 AppKit 辅助：
 //   - 每 2 秒探测 http://127.0.0.1:8787/healthz
 //   - 打开控制面板 / 启动 / 停止 / 重启本地服务
+//   - 启动后显示主窗口首页（AxiomHomeView），菜单栏保留轻量控制
 //   - 管理自启动 LaunchAgent（绝不覆盖或移除其它安装写入的 plist）
 //   - `--selftest`：不启动 UI，打印一行 JSON 后退出（不启动、不停止任何服务）
 //
-// 构建：xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos13.0 macos/AxiomMenu.swift -o ...
+// 构建：xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos13.0 macos/AxiomHomeView.swift macos/AxiomMenu.swift -o ...
 // 最低系统：macOS 13.0（MenuBarExtra 所需）
 
 import SwiftUI
@@ -837,8 +838,11 @@ final class ServiceModel: ObservableObject {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var sharedModel: ServiceModel?
+    static weak var shared: AppDelegate?
+    private var homeWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
         NSApp.setActivationPolicy(.accessory)
         let myPID = ProcessInfo.processInfo.processIdentifier
         let bundleID = Bundle.main.bundleIdentifier ?? Axiom.bundleID
@@ -847,7 +851,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !others.isEmpty {
             // 单实例保护：已有同 bundle id 的实例在运行，本实例安静退出。
             NSApp.terminate(nil)
+            return
         }
+        // 打开 App 时直接显示主页面；之后关闭窗口仍可从菜单栏「显示主页面」重新打开。
+        showHomeWindow()
+    }
+
+    func showHomeWindow() {
+        guard let model = AppDelegate.sharedModel else { return }
+        if homeWindow == nil {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "AXIOM 桌搭监控台"
+            window.minSize = NSSize(width: 900, height: 620)
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = NSColor(red: 0.016, green: 0.020, blue: 0.040, alpha: 1)
+            window.appearance = NSAppearance(named: .darkAqua)
+            if !window.setFrameUsingName("AxiomHomeWindow") {
+                window.center()
+            }
+            window.setFrameAutosaveName("AxiomHomeWindow")
+            window.contentView = NSHostingView(rootView: AxiomHomeView(model: model))
+            homeWindow = window
+        }
+        homeWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @MainActor
+    static func showHome() {
+        if let delegate = shared {
+            delegate.showHomeWindow()
+        } else if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.showHomeWindow()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showHomeWindow()
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -864,6 +910,8 @@ struct MenuContent: View {
 
     var body: some View {
         Group {
+            Button("显示主页面") { AppDelegate.showHome() }
+            Divider()
             Text(model.statusText)
             Text("管理状态：\(model.modeText)")
             if !model.feedback.isEmpty {

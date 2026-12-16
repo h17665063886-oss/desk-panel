@@ -28,6 +28,7 @@ EXEC_NAME="AXIOM DeskPanel"
 VOL_NAME="AXIOM DeskPanel"
 
 SWIFT_SRC="$REPO_DIR/macos/AxiomMenu.swift"
+SWIFT_HOME_SRC="$REPO_DIR/macos/AxiomHomeView.swift"
 INFO_SRC="$REPO_DIR/macos/Info.plist"
 README_SRC="$REPO_DIR/macos/README.md"
 ICON_SRC="$REPO_DIR/ios/DeskPanel/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
@@ -68,6 +69,7 @@ fi
 NODE_VERSION="$("$NODE_BIN" --version 2>/dev/null || echo unknown)"
 
 [[ -f "$SWIFT_SRC" ]] || fail "缺少 $SWIFT_SRC"
+[[ -f "$SWIFT_HOME_SRC" ]] || fail "缺少 $SWIFT_HOME_SRC"
 [[ -f "$INFO_SRC" ]] || fail "缺少 $INFO_SRC"
 [[ -f "$README_SRC" ]] || fail "缺少 $README_SRC"
 [[ -f "$ICON_SRC" ]] || fail "缺少应用图标源 $ICON_SRC"
@@ -110,13 +112,13 @@ echo "  临时构建目录：$BUILD_DIR"
 
 # ---------- 1. 编译菜单栏主程序 ----------
 
-step "编译 macos/AxiomMenu.swift（arm64-apple-macos13.0）"
+step "编译 macos/AxiomHomeView.swift + macos/AxiomMenu.swift（arm64-apple-macos13.0）"
 # 把 Clang/Swift 的模块缓存放进临时构建目录，避免受限环境下全局缓存不可写。
 mkdir -p "$BUILD_DIR/ModuleCache"
 export CLANG_MODULE_CACHE_PATH="$BUILD_DIR/ModuleCache"
 xcrun --sdk macosx swiftc \
   -O -parse-as-library -target arm64-apple-macos13.0 \
-  "$SWIFT_SRC" -o "$MACOS_DIR/$EXEC_NAME"
+  "$SWIFT_HOME_SRC" "$SWIFT_SRC" -o "$MACOS_DIR/$EXEC_NAME"
 
 # ---------- 2. Info.plist（写入版本） ----------
 
