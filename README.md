@@ -7,6 +7,12 @@
 - Mac 端：本地采样服务 + 数据线同步桥，**同一个 node 进程**（LaunchAgent `com.juzhi.deskpanel.server`，`caffeinate -s` 包着 node），开机自动起来、崩溃自动重拉
 - 实测：iPhone 12 / iOS 27.2；MacBook Air M2 / macOS 27.3
 
+## 界面预览
+
+| 横屏 | 竖屏 | 控制页 |
+| --- | --- | --- |
+| ![横屏](preview/landscape.png) | ![竖屏](preview/portrait.png) | ![控制页](preview/control-portrait.png) |
+
 ## 数据是怎么走的
 
 ```
