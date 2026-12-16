@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Combine
+import Darwin
 
 // MARK: - 数据模型
 
@@ -84,9 +85,22 @@ struct Stats: Decodable {
     var ip: String? = nil
     var port: Int? = nil
     var resign: ResignInfo? = nil
+    // 以下为新增字段（旧版 Mac 服务没有这些键时全部nil，页面自动隐藏）
+    var macModel: String? = nil
+    var macModelName: String? = nil
+    var lanIp: String? = nil
+    var phone: PhoneInfo? = nil
 }
 
 struct ResignInfo: Decodable { var ok: Bool?; var daysLeft: Int? }
+
+struct PhoneInfo: Decodable {
+    var model: String? = nil
+    var identifier: String? = nil
+    var name: String? = nil
+    var os: String? = nil
+    var at: Double? = nil
+}
 
 struct AppItem: Decodable, Identifiable {
     var bid: String
@@ -112,6 +126,8 @@ struct PlaylistCur: Decodable { var pid: String? = nil; var index: Int? = nil }
 struct Playlist: Decodable {
     var rev: Int? = nil
     var name: String? = nil
+    /// 服务端 /api/playlist 用的字段名是 list（对应 Apple Music 当前列表名）
+    var list: String? = nil
     var at: Double? = nil
     var cur: PlaylistCur? = nil
     var shuffle: Bool? = nil
@@ -119,7 +135,7 @@ struct Playlist: Decodable {
     var tracks: [Track]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case rev, name, at, cur, shuffle, tracks
+        case rev, name, list, at, cur, shuffle, tracks
         case repeatMode = "repeat"
     }
 }
@@ -129,7 +145,104 @@ struct CoversFile: Decodable {
     var covers: [String: String]? = nil
 }
 
-// MARK: - Store：每 0.5 秒读一次 App 容器里的 JSON
+// MARK: - 连接方式 / 本机型号
+
+enum ConnMode: String {
+    case usb
+    case lan
+
+    var title: String { self == .lan ? "同一网络" : "数据线" }
+}
+
+struct DeviceSnapshot {
+    let model: String
+    let identifier: String
+    let name: String
+    let os: String
+
+    var key: String { model + "|" + identifier + "|" + name + "|" + os }
+
+    func payload(ts: Int = Int(Date().timeIntervalSince1970)) -> [String: Any] {
+        ["model": model, "identifier": identifier, "name": name, "os": os, "ts": ts]
+    }
+}
+
+/// 手机型号识别：优先 sysctl hw.machine，回退 utsname.machine；查本地映射表，未知型号回退原始标识。
+enum DeviceIdentity {
+    static let modelMap: [String: String] = [
+        // iPhone SE
+        "iPhone8,4": "iPhone SE (第 1 代)",
+        "iPhone12,8": "iPhone SE (第 2 代)",
+        "iPhone14,6": "iPhone SE (第 3 代)",
+        // iPhone X / XS / XR / 11
+        "iPhone10,3": "iPhone X", "iPhone10,6": "iPhone X",
+        "iPhone11,2": "iPhone XS", "iPhone11,4": "iPhone XS Max", "iPhone11,6": "iPhone XS Max",
+        "iPhone11,8": "iPhone XR",
+        "iPhone12,1": "iPhone 11", "iPhone12,3": "iPhone 11 Pro", "iPhone12,5": "iPhone 11 Pro Max",
+        // iPhone 8 / 8 Plus
+        "iPhone10,1": "iPhone 8", "iPhone10,4": "iPhone 8",
+        "iPhone10,2": "iPhone 8 Plus", "iPhone10,5": "iPhone 8 Plus",
+        // iPhone 12
+        "iPhone13,1": "iPhone 12 mini", "iPhone13,2": "iPhone 12",
+        "iPhone13,3": "iPhone 12 Pro", "iPhone13,4": "iPhone 12 Pro Max",
+        // iPhone 13
+        "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max",
+        "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13",
+        // iPhone 14
+        "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus",
+        "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max",
+        // iPhone 15
+        "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus",
+        "iPhone16,1": "iPhone 15 Pro", "iPhone16,2": "iPhone 15 Pro Max",
+        // iPhone 16
+        "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max",
+        "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus",
+        "iPhone17,5": "iPhone 16e",
+        // iPhone 17 / Air / 17e
+        "iPhone18,1": "iPhone 17 Pro", "iPhone18,2": "iPhone 17 Pro Max",
+        "iPhone18,3": "iPhone 17", "iPhone18,4": "iPhone Air", "iPhone18,5": "iPhone 17e",
+    ]
+
+    static func sysctlString(_ name: String) -> String? {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        let s = String(cString: buf)
+        return s.isEmpty ? nil : s
+    }
+
+    static func utsnameMachine() -> String? {
+        var info = utsname()
+        guard uname(&info) == 0 else { return nil }
+        let bytes = Mirror(reflecting: info.machine).children.compactMap { $0.value as? Int8 }
+        let raw = bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        guard !raw.isEmpty else { return nil }
+        return String(bytes: raw, encoding: .utf8)
+    }
+
+    static func machine() -> String {
+        if let m = sysctlString("hw.machine"), !m.isEmpty { return m }
+        if let m = utsnameMachine(), !m.isEmpty { return m }
+        return "iPhone"
+    }
+
+    static func modelName(for identifier: String) -> String {
+        modelMap[identifier] ?? identifier
+    }
+
+    static func snapshot() -> DeviceSnapshot {
+        let identifier = machine()
+        return DeviceSnapshot(
+            model: modelName(for: identifier),
+            identifier: identifier,
+            name: UIDevice.current.name,
+            os: "iOS " + UIDevice.current.systemVersion
+        )
+    }
+}
+
+// MARK: - Store：USB 模式每 0.5 秒读 App 容器 JSON；LAN 模式每秒 HTTP 轮询 Mac
 
 @MainActor
 final class PanelStore: ObservableObject {
@@ -142,6 +255,10 @@ final class PanelStore: ObservableObject {
     @Published var covers: [String: UIImage] = [:]
     @Published var connected: Bool = false
     @Published var artwork: UIImage?
+    @Published var connMode: ConnMode = .usb
+    @Published var lanIP: String = ""
+    @Published var lanToken: String = ""
+    @Published var showConnSheet: Bool = false
 
     private var timer: Timer?
     private var lastArtKey = ""
@@ -149,25 +266,114 @@ final class PanelStore: ObservableObject {
     private var mediaFileStamp: Date?
     private var lastMediaArt = ""
 
+    // LAN 通道
+    private var lanTask: Task<Void, Never>?
+    private var lanGen = 0
+    private var lanFails = 0
+    private var lanCoversRev = -1
+    private var lanAppsRev = -1
+    private var lanIconsRev = -1
+    private var lanPlaylistRev = -1
+    private let lanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.5
+        cfg.timeoutIntervalForResource = 4
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg)
+    }()
+
+    // 设备登记 / 命令序号
+    private var started = false
+    private var lastDeviceKey = ""
+    private var lastPostedDeviceKey = ""
+    private var lastDevicePostAt: Double = 0
+    private var lastSeq: Int = 0
+    private var deviceCache: DeviceSnapshot?
+    private var deviceCacheAt: TimeInterval = 0
+
+    private let modeKey = "connMode"
+    private let ipKey = "lanIP"
+    private let tokenKey = "lanToken"
+
     private var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
-    func start() {
-        guard timer == nil else { return }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-        tick()
+    init() {
+        let d = UserDefaults.standard
+        if let raw = d.string(forKey: "connMode"), let m = ConnMode(rawValue: raw) { connMode = m }
+        lanIP = d.string(forKey: "lanIP") ?? ""
+        lanToken = d.string(forKey: "lanToken") ?? ""
     }
 
-    private func read<T: Decodable>(_ name: String, as _: T.Type) -> T? {                
+    /// 左上角状态标签文案：未连接 / 数据线 / 同一网络
+    var linkLabel: String { connected ? connMode.title : "未连接" }
+
+    /// Mac 型号说明行（主机信息附近用）
+    var macModelLine: String? {
+        guard let id = stats?.macModel, !id.isEmpty else { return nil }
+        if let name = stats?.macModelName, !name.isEmpty { return "\(name) · \(id)" }
+        return id
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        startChannel()
+    }
+
+    /// 切换通道：先停旧定时器 / 旧轮询，再启动新模式。
+    private func startChannel() {
+        timer?.invalidate()
+        timer = nil
+        lanTask?.cancel()
+        lanTask = nil
+        lanGen += 1
+        lanFails = 0
+        if connMode == .usb {
+            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.tick() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+            writeDeviceIfNeeded(force: true)
+            tick()
+        } else {
+            startLanLoop()
+        }
+    }
+
+    /// 保存连接方式并立即切换（UserDefaults 持久化）。
+    func applyConnection(mode: ConnMode, ip: String, token: String) {
+        let cleanIp = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let d = UserDefaults.standard
+        d.set(mode.rawValue, forKey: modeKey)
+        d.set(cleanIp, forKey: ipKey)
+        d.set(cleanToken, forKey: tokenKey)
+        connMode = mode
+        lanIP = cleanIp
+        lanToken = cleanToken
+        connected = false
+        lanCoversRev = -1
+        lanAppsRev = -1
+        lanIconsRev = -1
+        lanPlaylistRev = -1
+        lastDevicePostAt = 0
+        startChannel()
+    }
+
+    private func read<T: Decodable>(_ name: String, as _: T.Type) -> T? {
         let url = docs.appendingPathComponent(name)
         guard let d = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(T.self, from: d)
     }
 
+    // MARK: USB（文件）通道 —— 保持原有逻辑
+
     private func tick() {
+        guard connMode == .usb else { return }
+        writeDeviceIfNeeded()
+
         if let s: Stats = read("state.json", as: Stats.self) {
             stats = s
             connected = true
@@ -215,6 +421,174 @@ final class PanelStore: ObservableObject {
         }
     }
 
+    /// 缓存本机快照 5 秒：USB tick 每 0.5 秒跑一次，不需要每次都 sysctl + 读设备名。
+    private func deviceSnapshot(force: Bool = false) -> DeviceSnapshot {
+        let now = Date().timeIntervalSince1970
+        if !force, let c = deviceCache, now - deviceCacheAt < 5 { return c }
+        let s = DeviceIdentity.snapshot()
+        deviceCache = s
+        deviceCacheAt = now
+        return s
+    }
+
+    /// 仅 USB 模式写 Documents/device.json：启动 / 切回 USB 时强制写一次，值变化时也写。
+    private func writeDeviceIfNeeded(force: Bool = false) {
+        guard connMode == .usb else { return }
+        let snap = deviceSnapshot(force: force)
+        if !force && snap.key == lastDeviceKey { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: snap.payload(), options: [.sortedKeys]) else { return }
+        do {
+            try data.write(to: docs.appendingPathComponent("device.json"), options: .atomic)
+            lastDeviceKey = snap.key
+        } catch { /* 写盘失败下次再试 */ }
+    }
+
+    // MARK: LAN（HTTP）通道
+
+    static func lanBaseURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "http://" + s }
+        guard var c = URLComponents(string: s), let host = c.host, !host.isEmpty else { return nil }
+        if c.port == nil { c.port = 8787 }
+        c.path = ""
+        c.query = nil
+        c.fragment = nil
+        c.user = nil
+        c.password = nil
+        return c.url
+    }
+
+    private func lanRequest(path: String, method: String = "GET", body: Data? = nil) -> URLRequest? {
+        guard let base = Self.lanBaseURL(lanIP),
+              let url = URL(string: base.absoluteString + path) else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 2.5)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !lanToken.isEmpty { req.setValue(lanToken, forHTTPHeaderField: "x-axiom-token") }
+        if let body = body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func fetchLAN(_ path: String) async -> Data? {
+        guard let req = lanRequest(path: path) else { return nil }
+        guard let (data, resp) = try? await lanSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    private func startLanLoop() {
+        lanTask?.cancel()
+        lanGen += 1
+        let gen = lanGen
+        lanFails = 0
+        lanTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self = self else { return }
+                if self.connMode != .lan || self.lanGen != gen { return }
+                _ = await self.lanCycle(gen: gen)
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    /// 一轮 LAN 轮询：/api/stats 是心跳；成功后并发地（顺序 await，同一轮内）刷新其余 6 个接口。
+    private func lanCycle(gen: Int) async -> Bool {
+        guard connMode == .lan, lanGen == gen, let statsReq = lanRequest(path: "/api/stats") else { return false }
+        do {
+            let (data, resp) = try await lanSession.data(for: statsReq)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let s = try JSONDecoder().decode(Stats.self, from: data)
+            guard connMode == .lan, lanGen == gen else { return false }
+
+            lanFails = 0
+            connected = true
+            stats = s
+            if let m = s.media { applyMedia(m) }
+
+            let decoder = JSONDecoder()
+            if let d = await fetchLAN("/api/controls"), let c = try? decoder.decode(CtlInfo.self, from: d) {
+                guard connMode == .lan, lanGen == gen else { return false }
+                controls = c
+            }
+            if let d = await fetchLAN("/api/media"), let m = try? decoder.decode(MediaInfo.self, from: d) {
+                guard connMode == .lan, lanGen == gen else { return false }
+                applyMedia(m)
+            }
+            if let d = await fetchLAN("/api/playlist"), let p = try? decoder.decode(Playlist.self, from: d) {
+                guard connMode == .lan, lanGen == gen else { return false }
+                let rev = p.rev ?? 0
+                if rev != lanPlaylistRev || playlist == nil {
+                    lanPlaylistRev = rev
+                    playlist = p
+                }
+            }
+            if let d = await fetchLAN("/api/covers"), let cv = try? decoder.decode(CoversFile.self, from: d) {
+                guard connMode == .lan, lanGen == gen else { return false }
+                applyLanCovers(cv)
+            }
+            if let d = await fetchLAN("/api/apps"), let a = try? decoder.decode(AppsFile.self, from: d), let list = a.apps {
+                guard connMode == .lan, lanGen == gen else { return false }
+                let rev = a.rev ?? -1
+                if rev != lanAppsRev || apps.count != list.count {
+                    lanAppsRev = rev
+                    apps = list
+                }
+            }
+            if let d = await fetchLAN("/api/icons"), let ic = try? decoder.decode(IconsFile.self, from: d), let map = ic.icons {
+                guard connMode == .lan, lanGen == gen else { return false }
+                let rev = ic.rev ?? -1
+                if rev != lanIconsRev || icons.count != map.count {
+                    lanIconsRev = rev
+                    var out: [String: UIImage] = [:]
+                    for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
+                    icons = out
+                }
+            }
+            await postDeviceIfNeeded()
+            return true
+        } catch {
+            guard connMode == .lan, lanGen == gen else { return false }
+            lanFails += 1
+            if lanFails >= 2 { connected = false }
+            return false
+        }
+    }
+
+    private func applyLanCovers(_ cv: CoversFile) {
+        guard let map = cv.covers else { return }
+        let rev = cv.rev ?? 0
+        guard rev != lanCoversRev else { return }
+        lanCoversRev = rev
+        var next: [String: UIImage] = [:]
+        for (pid, uri) in map {
+            if let old = covers[pid] { next[pid] = old }
+            else if let img = Self.decodeImage(uri) { next[pid] = img }
+        }
+        covers = next
+    }
+
+    /// LAN 模式把本机型号 POST 给 Mac（/api/device）；值变化或每 30 秒登记一次。
+    private func postDeviceIfNeeded() async {
+        guard connMode == .lan else { return }
+        let snap = deviceSnapshot()
+        let now = Date().timeIntervalSince1970
+        if snap.key == lastPostedDeviceKey, now - lastDevicePostAt < 30 { return }
+        guard let body = try? JSONSerialization.data(withJSONObject: snap.payload()),
+              let req = lanRequest(path: "/api/device", method: "POST", body: body) else { return }
+        if let (_, resp) = try? await lanSession.data(for: req),
+           (resp as? HTTPURLResponse)?.statusCode == 200 {
+            lastPostedDeviceKey = snap.key
+            lastDevicePostAt = now
+        }
+    }
+
+    // MARK: 共用
+
     private func applyMedia(_ m: MediaInfo) {
         media = m
         if let a = m.art, !a.isEmpty, a != lastArtKey {
@@ -230,8 +604,7 @@ final class PanelStore: ObservableObject {
         return UIImage(data: data)
     }
 
-    /// 所有控制指令只写回 App 容器，Mac 端 usb-sync 经数据线取走执行。
-    /// 不使用任何局域网 / HTTP 请求。
+    /// USB 模式：控制指令写回 App 容器，Mac 端 usb-sync 经数据线取走执行。
     private func writeCmdFile(_ payload: [String: Any]) {
         let url = docs.appendingPathComponent("cmd.json")
         if let d = try? JSONSerialization.data(withJSONObject: payload) {
@@ -239,10 +612,23 @@ final class PanelStore: ObservableObject {
         }
     }
 
+    /// LAN 模式：POST http://<ip>:8787/cmd（带令牌），不写 cmd.json，避免 USB 桥重复执行。
+    private func postLanCmd(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let req = lanRequest(path: "/cmd", method: "POST", body: data) else { return }
+        lanSession.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
     func send(_ obj: [String: Any]) {
         var payload = obj
-        payload["seq"] = Int(Date().timeIntervalSince1970 * 1_000_000)
-        writeCmdFile(payload)
+        lastSeq = max(Int(Date().timeIntervalSince1970 * 1_000_000), lastSeq + 1)
+        payload["seq"] = lastSeq
+        switch connMode {
+        case .usb:
+            writeCmdFile(payload)
+        case .lan:
+            postLanCmd(payload)
+        }
     }
 }
 
@@ -453,10 +839,16 @@ struct ContentView: View {
     }
 
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("--render") {
-            DebugRender()
-        } else {
-            mainBody
+        Group {
+            if ProcessInfo.processInfo.arguments.contains("--render") {
+                DebugRender()
+            } else {
+                mainBody
+            }
+        }
+        .sheet(isPresented: $store.showConnSheet) {
+            ConnectionSettingsView(store: store)
+                .preferredColorScheme(.dark)
         }
     }
 
@@ -653,7 +1045,7 @@ struct DashboardPage: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
 
-                    LinkChip(on: store.connected)
+                    LinkChip(store: store)
                     Spacer()
                     Text(dateText)
                         .font(.system(size: 12))
@@ -708,6 +1100,15 @@ struct DashboardPage: View {
             }
             .font(.system(size: 11.5))
             .foregroundStyle(T.dim)
+
+            if let mac = store.macModelLine {
+                HStack(spacing: 4) {
+                    Image(systemName: "laptopcomputer").font(.system(size: 9.5))
+                    Text("Mac · \(mac)").lineLimit(1)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(T.dim)
+            }
 
             if let r = store.stats?.resign, let d = r.daysLeft, d <= 2 {
                 Text(d <= 0 ? "描述文件已过期，App 打不开了" : "描述文件还剩 \(d) 天 · 双击 一键重签.command 后按 ⌘R")
@@ -839,18 +1240,218 @@ struct DashboardPage: View {
 }
 
 struct LinkChip: View {
-    var on: Bool
+    @ObservedObject var store: PanelStore
+    private var on: Bool { store.connected }
+
     var body: some View {
-        HStack(spacing: 6) {
-            Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
-                .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
-            Text(on ? "数据线" : "未连接")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.showConnSheet = true
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
+                    .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
+                Text(store.linkLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.42))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .glassPill()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .glassPill()
+        .buttonStyle(.plain)
+        .accessibilityLabel("连接设置：\(store.linkLabel)")
+    }
+}
+
+// MARK: - 连接设置（原生 Sheet）
+
+struct ConnectionSettingsView: View {
+    @ObservedObject var store: PanelStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftMode: ConnMode = .usb
+    @State private var draftIP: String = ""
+    @State private var draftToken: String = ""
+    @State private var errorText: String = ""
+    @State private var loaded = false
+    @State private var deviceInfo: DeviceSnapshot?
+
+    var body: some View {
+        ZStack {
+            T.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("连接设置").font(.system(size: 24, weight: .semibold))
+                            Text("选择手机和 Mac 之间的数据通道").font(.system(size: 12)).foregroundStyle(T.dim)
+                        }
+                        Spacer()
+                        Button("完成") { dismiss() }
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(T.cyan)
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .glassPill()
+                    }
+
+                    // 当前模式 / 连接状态
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Circle().fill(store.connected ? T.mint : T.pink)
+                                .frame(width: 8, height: 8)
+                                .shadow(color: (store.connected ? T.mint : T.pink).opacity(0.8), radius: 4)
+                            Text("当前：\(store.connMode.title) · \(store.connected ? "在线" : "未连接")")
+                                .font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                        }
+                        Text(store.connMode == .lan
+                             ? (store.lanIP.isEmpty ? "尚未填写 Mac IP" : "Mac \(store.lanIP):8787")
+                             : "通过数据线同步文件（Documents/）")
+                            .font(.system(size: 12))
+                            .foregroundStyle(T.dim)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassPanel(20)
+
+                    // 选择连接方式
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("连接方式").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
+                        Picker("连接方式", selection: $draftMode) {
+                            Text("数据线").tag(ConnMode.usb)
+                            Text("同一网络").tag(ConnMode.lan)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: draftMode) { _, _ in errorText = "" }
+
+                        if draftMode == .lan {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Mac IP 地址").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
+                                TextField("例如 192.168.1.10", text: $draftIP)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .keyboardType(.numbersAndPunctuation)
+                                    .font(.system(size: 16, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 11)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                                Text("访问令牌（可选）").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
+                                TextField("Mac 设置了 PANEL_TOKEN 时填写", text: $draftToken)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 15, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 11)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                                if let lan = store.stats?.lanIp, !lan.isEmpty {
+                                    HStack(spacing: 8) {
+                                        Text("Mac 报告的局域网 IP：\(lan)")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(T.dim)
+                                        Spacer(minLength: 6)
+                                        Button("填入") { draftIP = lan }
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(T.cyan)
+                                            .buttonStyle(.plain)
+                                    }
+                                }
+
+                                Text("Mac 端需以 PANEL_BIND=0.0.0.0 启动；若设置了 PANEL_TOKEN，请把同一个令牌填在上面。手机与 Mac 要连同一个 Wi-Fi。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(T.faint)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.top, 2)
+                        } else {
+                            Text("保持原有文件通道：Mac 的 usb-sync 通过数据线读写 App 的 Documents/ 目录。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(T.faint)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassPanel(20)
+
+                    if !errorText.isEmpty {
+                        Text(errorText).font(.system(size: 12, weight: .medium)).foregroundStyle(T.pink)
+                    }
+
+                    Button {
+                        apply()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("保存并应用").font(.system(size: 14, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(
+                            LinearGradient(colors: [Color(red: 0.36, green: 0.78, blue: 1.0), Color(red: 0.62, green: 0.52, blue: 1.0)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.10))
+                    }
+                    .buttonStyle(.plain)
+
+                    // 本机信息
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("本机").font(.system(size: 12, weight: .medium)).foregroundStyle(T.dim)
+                        if let d = deviceInfo {
+                            infoRow("型号", "iphone", "\(d.model) · \(d.identifier)")
+                            infoRow("系统", "gearshape.2", d.os)
+                            infoRow("名称", "tag", d.name)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassPanel(20)
+                }
+                .padding(20)
+            }
+        }
+        .onAppear {
+            if !loaded {
+                draftMode = store.connMode
+                draftIP = store.lanIP
+                draftToken = store.lanToken
+                deviceInfo = DeviceIdentity.snapshot()
+                loaded = true
+            }
+        }
+    }
+
+    private func infoRow(_ title: String, _ icon: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Label(title, systemImage: icon).font(.system(size: 12)).foregroundStyle(T.dim)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+
+    private func apply() {
+        let ip = draftIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draftMode == .lan {
+            if ip.isEmpty { errorText = "请填写 Mac 的 IP 地址"; return }
+            if PanelStore.lanBaseURL(ip) == nil { errorText = "IP 地址格式不正确"; return }
+        }
+        errorText = ""
+        store.applyConnection(mode: draftMode, ip: ip, token: draftToken)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
     }
 }
 
@@ -928,7 +1529,7 @@ struct PlayerPage: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    LinkChip(on: store.connected)
+                    LinkChip(store: store)
                     Spacer()
                     Text("NOW PLAYING")
                         .font(.system(size: 10, weight: .semibold))
@@ -1109,7 +1710,7 @@ struct PlayerPage: View {
         }
         guard let p = store.playlist, let tracks = p.tracks, tracks.count > 0 else { return "" }
         let idx = currentIndex(in: tracks) + 1
-        let name = p.name ?? "播放列表"
+        let name = p.name ?? p.list ?? "播放列表"
         return " · \(name) · 第 \(idx) / \(tracks.count) 首"
     }
 
@@ -1412,7 +2013,7 @@ struct ControlPage: View {
     private func header(landscape: Bool) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
-                LinkChip(on: store.connected)
+                LinkChip(store: store)
                 Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold))
                 Text("音量 · 亮度 · 静音").font(.system(size: 12)).foregroundStyle(T.dim)
             }
@@ -1508,7 +2109,7 @@ struct AppsPage: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
-                        LinkChip(on: store.connected)
+                        LinkChip(store: store)
                         Text("应用").font(.system(size: 26, weight: .semibold))
                         Text("点按启动").font(.system(size: 12)).foregroundStyle(T.dim)
                     }

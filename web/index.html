@@ -140,6 +140,7 @@ button{font-family:inherit}
 .mbtn:active{transform:scale(.9)}
 .mbtn svg{width:15px;height:15px;fill:currentColor}
 footer{flex:none;display:flex;align-items:center;justify-content:space-between;font-size:10px;color:#5f6980;letter-spacing:.03em}
+#phone{color:#9fb2d0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
 
 /* ===== 播放页 ===== */
 #pg-play .pin{padding:0}
@@ -362,6 +363,7 @@ body.editing .app.sel .appsel{background:#8fd4ff}
       </div>
       <footer>
         <span id="addr">—</span>
+        <span id="phone" style="display:none"></span>
         <span class="note">局域网直连 · 只读数据</span>
       </footer>
     </div>
@@ -448,8 +450,16 @@ body.editing .app.sel .appsel{background:#8fd4ff}
   var ICON_PLAY = '<path d="M8 5.5v13L19 12z"/>';
   var ICON_PAUSE = '<path d="M7 5h3.4v14H7zm6.6 0H17v14h-3.4z"/>';
 
+  /* Mac 设置了 PANEL_TOKEN 时，用 /?token=xxx 打开页面；之后所有请求自动带上同一个令牌 */
+  var AXIOM_TOKEN = '';
+  try { AXIOM_TOKEN = new URLSearchParams(location.search).get('token') || ''; } catch(e){}
+  function apiUrl(path){
+    if (!AXIOM_TOKEN) return path;
+    return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(AXIOM_TOKEN);
+  }
+
   function send(obj){
-    fetch('/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) }).catch(function(){});
+    fetch(apiUrl('/cmd'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) }).catch(function(){});
   }
 
   /* ---- 时钟 ---- */
@@ -1124,6 +1134,16 @@ body.editing .app.sel .appsel{background:#8fd4ff}
     if (s.load) $('load').textContent = '负载 ' + s.load[0].toFixed(1);
     if (s.host) $('host').textContent = String(s.host).replace(/\.local$/, '');
     $('addr').textContent = location.host;
+    var phoneEl = $('phone');
+    if (phoneEl){
+      if (s.phone && s.phone.model){
+        phoneEl.textContent = String(s.phone.model);
+        phoneEl.title = [s.phone.model, s.phone.name, s.phone.os].filter(Boolean).join(' · ');
+        phoneEl.style.display = '';
+      } else {
+        phoneEl.style.display = 'none';
+      }
+    }
     if (s.ctl){
       var changed = false;
       if (s.ctl.volume != null && s.ctl.volume !== ctlVals.volume){ ctlVals.volume = s.ctl.volume; changed = true; }
@@ -1150,7 +1170,7 @@ body.editing .app.sel .appsel{background:#8fd4ff}
     busy = true;
     var ctl = window.AbortController ? new AbortController() : null;
     var to = setTimeout(function(){ if (ctl) ctl.abort(); }, 4000);
-    fetch('/api/stats', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+    fetch(apiUrl('/api/stats'), { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then(function(r){ if (!r.ok) throw new Error('http'); return r.json(); })
       .then(function(d){ clearTimeout(to); fails = 0; window.__apply(d); })
       .catch(function(){ clearTimeout(to); fails++; if (fails >= 2) window.__offline(); })
@@ -1161,7 +1181,7 @@ body.editing .app.sel .appsel{background:#8fd4ff}
   function pollJson(url, ms, fn){
     var rev = -1;
     function once(){
-      fetch(url, { cache: 'no-store' }).then(function(r){ return r.json(); }).then(function(d){
+      fetch(apiUrl(url), { cache: 'no-store' }).then(function(r){ return r.json(); }).then(function(d){
         if (!d) return;
         if (d.rev === rev) return;
         rev = d.rev;

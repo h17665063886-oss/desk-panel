@@ -1,10 +1,10 @@
-# AXIOM · 桌搭小屏（旧 iPhone ↔ Mac，全程数据线）
+# AXIOM · 桌搭小屏（旧 iPhone ↔ Mac，数据线 / 同一网络）
 
 把 iPhone 12 变成桌面上的一块「时钟 + Mac 监控台 + 音乐控制面板」。
-手机上是一个自签的 iOS App（AXIOM）。**监控数据与控制指令全程走数据线**；不使用任何局域网 / Wi-Fi 通道，Mac 侧服务只监听本机 `127.0.0.1`。
+手机上是一个自签的 iOS App（AXIOM）。**监控数据与控制指令默认走数据线**；也可在 App 的「连接设置」切到**同一网络**（同一 Wi-Fi 下直连 Mac，需在 Mac 端显式开启，见下文）。Mac 侧服务默认只监听本机 `127.0.0.1`。
 
 - 手机端：iOS App `com.juzhi.deskpanel`（自签，Personal Team，**每 7 天需重签一次**）
-- Mac 端：本地采样服务 + 数据线同步桥，**同一个 node 进程**（LaunchAgent `com.juzhi.deskpanel.server`，`caffeinate -s` 包着 node），开机自动起来、崩溃自动重拉
+- Mac 端：本地采样服务 + 可选数据线同步桥，**同一个 node 进程**（LaunchAgent `com.juzhi.deskpanel.server`，`caffeinate -s` 包着 node），开机自动起来、崩溃自动重拉；另有可选的菜单栏桌面 App（DMG 安装）
 - 实测：iPhone 12 / iOS 27.2；MacBook Air M2 / macOS 27.3
 
 ## 界面预览
@@ -20,9 +20,10 @@
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
 | macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg` | 自带 Node v24.21.0、Mac 服务端、同步桥、重签提醒与 LaunchAgent，约 38 MB |
-| iPhone（iOS 17+） | `AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa` | 未签名 Release 包，约 710 KB；不含证书、描述文件或设备 UDID |
+| macOS（Apple Silicon / arm64） | `AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg` | 菜单栏桌面 App（内含服务副本，可打开控制面板、启停服务、管理自启动与同一网络连接），可拖拽安装，约 42 MB |
+| iPhone（iOS 17+） | `AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa` | 未签名 Release 包，约 800 KB；不含证书、描述文件或设备 UDID |
 
-校验值在 `dist/SHA256SUMS.txt`；两个包都由 `packaging/` 下的脚本构建，可自行重打。
+校验值在 `dist/SHA256SUMS.txt`；三个包都由 `packaging/` 下的脚本构建（`build.sh` / `build-dmg.sh` / `build-ipa.sh`），可自行重打。
 
 ### 电脑（Mac）安装
 
@@ -47,6 +48,22 @@
 
    `~/Library/Application Support/deskpanel` 里是你的 UDID 配置，可按需保留或删除。
 
+### 电脑（Mac）菜单栏桌面 App（DMG）
+
+1. 双击打开 `AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg`，把 **AXIOM 桌搭监控台.app** 拖进 **Applications**。
+2. App 为 **ad-hoc 签名、未做 Apple Developer ID 签名与公证**，首次打开若被 Gatekeeper 拦住：在“应用程序”里右键点 App →「打开」→ 再点「打开」，或执行：
+
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/AXIOM 桌搭监控台.app"
+   ```
+
+3. 启动后图标出现在菜单栏（没有 Dock 图标）：可“打开控制面板”、启动/停止/重启服务、启用自启动、查看日志。
+4. 它**不会覆盖已有 LaunchAgent**：若机器上已有手工安装或旧 `.pkg` 写入的 `com.juzhi.deskpanel.server.plist`，App 只显示“由其它安装管理（不会覆盖）”，只能通过 `launchctl kickstart` 启动/重启，不能停止或移除。没有 LaunchAgent 时，App 可用内置 Node 自己拉起服务，并可“启用自启动”写入指向 App 内部服务的用户级 LaunchAgent。
+5. 菜单里的 **“允许同一网络连接（iPhone 直连）”** 默认关闭；打开后 App 自动生成访问令牌，并由 App 自管的服务自动带上 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<令牌>` 重启。若服务由既有 LaunchAgent 管理，需手动在该 plist 的 `EnvironmentVariables` 中加入这两个变量后执行 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
+6. 详细行为、`--selftest` 自检与构建方式见 [`macos/README.md`](macos/README.md)。
+
+> 该 DMG 与 `.pkg` 二选一即可；`/Applications/AXIOM DeskPanel/`（pkg 安装的服务目录）和 `AXIOM 桌搭监控台.app`（菜单栏 App）可以同时存在，但都靠同一个 8787 端口和同一组 LaunchAgent 名称，请不要重复启动两个服务。
+
 ### 手机（iPhone）安装
 
 上传的 IPA **未签名**，不能直接安装；它不包含任何 Apple ID、证书或设备 UDID，需要用自己的 Apple ID 重签：
@@ -59,27 +76,29 @@
 ## 数据是怎么走的
 
 ```
-       数据和控制指令都只走数据线，不经过任何网络
-Mac  server.mjs（单进程：采样 + 同步桥）
-     │ 自己 curl 127.0.0.1:8787 取数据
-     │  xcrun devicectl copy to/from
-     │  数据线文件通道
-     ▼
-iPhone  App 容器 Documents/
-  state.json     监控数据 + 实时媒体（1 秒一次；播放进度/状态以它为准）
-  media.json     当前歌曲 + 封面 + 歌词（换歌/暂停/拖进度才写）
-  playlist.json  当前播放列表缓存（曲名/艺人/时长，15 秒一轮，变了才写）
-  covers.json    周边几首的封面预缓存（切歌时封面立即出现，不闪）
-  controls.json  音量 / 亮度 / 静音（值变了才写）
-  apps.json      可启动的 Mac 应用列表（10 分钟一轮）
-  icons.json     应用图标（64px，只在列表变化时重传）
-  cmd.json       控制指令（对象，带微秒序号；所有控制都只走这里）
+          模式 A（默认）：数据线文件通道                 模式 B（可选，需在 Mac 显式开启）：同一网络
+Mac  server.mjs（单进程：采样 + LAN API；可选同进程 usb-sync 同步桥）
+     │ GET 127.0.0.1:8787/api/* → devicectl copy           │ iPhone 直接请求 http://<MacIP>:8787/api/*
+     │   写入 iPhone Documents/*.json                       │   （带令牌 ?token= 或 x-axiom-token）
+     │ usb-sync 取 Documents/cmd.json → POST /cmd           │ iPhone POST /cmd（带令牌，不写 cmd.json）
+     ▼                                                     ▼
+iPhone App 容器 Documents/                          iPhone 原生界面（SwiftUI）
+  state.json     监控数据 + 实时媒体 + 主机/手机型号
+  media.json     当前歌曲 + 封面 + 歌词
+  playlist.json  当前播放列表缓存
+  covers.json    周边几首的封面预缓存（data URL）
+  controls.json  音量 / 亮度 / 静音
+  apps.json      可启动的 Mac 应用列表
+  icons.json     应用图标（64px，data URL）
+  device.json    本机型号/名称/系统（USB 模式下启动及变化时写，供 Mac 显示手机型号）
+  cmd.json       控制指令（仅 USB 模式写入；LAN 模式直接 POST /cmd）
 ```
 
-- App 自己每 0.5 秒看一次 `Documents/` 里文件的修改时间，变了才重绘，所以界面刷新延迟约 1–1.5 秒。
-- 控制通道：音量、亮度、静音、播放控制、启动 App **一律写成 `cmd.json`**，由数据线同步桥取走执行（约 0.3–0.5 秒/次）。App 不发任何 HTTP 请求，也不需要 iOS 本地网络权限；界面在手机上是本地立刻响应的。
-- 没有任何局域网监听：`server.mjs` 只绑定 `127.0.0.1:8787`，同一 Wi-Fi 下的其他设备也连不进来。
-- 不写日志、不上传、没有任何账号与云端请求。
+- **USB（数据线）模式**：App 每 0.5 秒看一次 `Documents/` 里文件的修改时间，变了才重绘；控制指令写成 `cmd.json`，由数据线同步桥取走执行（约 0.3–0.5 秒/次）。
+- **同一网络模式**：在 App 点左上角状态胶囊（如“数据线”）打开「连接设置」，选 **同一网络**，填 Mac 的 IP（端口固定 8787）和访问令牌，保存即切换。App 每秒用 URLSession 轮询 `/api/stats`、`/api/controls`、`/api/media`、`/api/cover` 等接口直接更新原生界面；控制指令 POST `/cmd`，**不会同时写 `cmd.json`**，避免两条通道重复执行。LAN 模式下不会再写 `device.json`，而是 POST `/api/device` 登记手机型号。
+- **Mac 端默认不开放局域网**：`server.mjs` 默认只绑定 `127.0.0.1:8787`；只有显式设 `PANEL_BIND=0.0.0.0` 才监听局域网。设置了 `PANEL_TOKEN` 后，除 `/healthz` 外所有页面、API 和 `/cmd` 都必须带 `?token=xxx` 或请求头 `x-axiom-token: xxx`，否则返回 401。
+- 型号互报：Mac 在 `/api/stats` 里提供 `macModel`/`macModelName`/`lanIp`/`phone`；手机通过 `device.json`（USB）或 `POST /api/device`（LAN）上报型号。iPhone 型号由 `sysctl hw.machine` + 型号映射得到（未知标识回退原始标识）；Mac 型号由 `system_profiler SPHardwareDataType`（回退 `hw.model`）缓存得到。
+- 不写日志、不上传、没有任何账号与云端请求（同一网络模式为局域网直连，数据不离开你的 Wi-Fi）。
 
 ## 目录
 
@@ -87,10 +106,12 @@ iPhone  App 容器 Documents/
 desk-panel/
 ├── server.mjs                   # 零依赖采样服务（8787）：CPU/内存/硬盘/网络/电池/媒体
 ├── web/index.html               # 同一套设计的浏览器版（Safari 备用）
+├── macos/                       # macOS 菜单栏 App 源码、Info.plist、说明（DMG 用）
+├── packaging/                   # macOS .pkg / DMG 与 iOS .ipa 的可复现打包脚本
 ├── ios/                         # iOS App 工程
 │   ├── DeskPanel.xcodeproj
-│   ├── DeskPanel/panel.html     # App 内页面（离线单文件）
-│   ├── DeskPanel/PanelView.swift# 读 Documents/*.json 推给网页；按钮写 cmd.json
+│   ├── DeskPanel/panel.html     # 早期网页版页面（当前 App 不加载；浏览器版由 web/index.html 提供）
+│   ├── DeskPanel/PanelView.swift# 原生 SwiftUI 界面与 PanelStore（USB 文件通道 + 可选 LAN 轮询）
 │   └── install.sh               # 一键构建+安装+启动
 ├── tools/nowplaying            # 读系统 Now Playing 的小工具（已编译，备用）
 ├── tools/nowplaying.swift      # 上面这个的源码
@@ -98,6 +119,7 @@ desk-panel/
 ├── tools/brightness.swift      # 上面这个的源码
 ├── tools/usb-sync.mjs           # 数据线同步桥（被 server.mjs 直接 import，同进程）
 ├── tools/shot.mjs               # 用 Edge headless 截图自检版面
+├── lyrics/                      # 自己的 LRC 歌词
 ├── preview/portrait.png / landscape.png
 └── archive/                        # 历史遗留 plist（已不用，装的是下面这份）
 
@@ -163,12 +185,14 @@ bash install.sh
 
 界面是原生 SwiftUI 写的（iOS 26 Liquid Glass 材质），不是网页套壳；翻页用系统 `ScrollView` 分页吸附，所以上下滑的惯性、回弹和系统相册一致。
 
+点左上角的状态胶囊（“数据线”/“同一网络”/“未连接”）可打开「连接设置」：切换 数据线 / 同一网络、填写 Mac IP 与访问令牌，并查看本机型号、系统与名称；设置保存在手机本地（UserDefaults）。
+
 **第 1 页 · 数据看板**
 
 | 区域 | 内容 |
 | --- | --- |
-| 顶部 | 左「● 数据线」（同步断了会变红字「未连接」）、右中文日期 |
-| 主时钟 | 大号时间 + 秒；下面开机时长、负载、主机名 |
+| 顶部 | 左「● 数据线 / 同一网络」（断开时变红字「未连接」；点它打开连接设置）、右中文日期 |
+| 主时钟 | 大号时间 + 秒；下面开机时长、负载、主机名；若 Mac 上报了型号，再显示一行「Mac · 型号」 |
 | 卡片 | CPU（曲线）、内存、硬盘容量、网络速率（14pt 高的细曲线，只显示总速率、不占上下行副行，六卡外框与底边对齐）、电池、芯片与系统；六张卡等大、数字与单位按列对齐 |
 | 迷你播放条 | 封面、曲名、艺人、播放暂停键；**点条进入播放页** |
 
@@ -188,7 +212,7 @@ bash install.sh
 
 | 区域 | 内容 |
 | --- | --- |
-| 左上 | 「● 数据线」状态灯、页面标题 |
+| 左上 | 「● 数据线 / 同一网络」状态灯（点它可打开连接设置）、页面标题 |
 | 右上 | 大号时间 + 中文日期（这一页不用回首页也能看时间） |
 | 控件 | 音量滑杆、屏幕亮度滑杆、静音开关 —— **都是真的在调 Mac**，不是面板里的假效果；全部经数据线写 `cmd.json`；Mac 侧数值变化后约 1 秒内手机滑杆与百分比自动对齐 |
 | 左下 | **常用应用**：6 个快捷启动位，点图标直接在 Mac 上启动对应 App；点「编辑 ›」可从全部应用里挑，最多 6 个，按点选顺序排列，存在手机本地（`@AppStorage`） |
@@ -233,10 +257,23 @@ desk-panel/lyrics/夜空中最亮的星 - 逃跑计划.lrc   ← 同名两首时
 ## 四、常见问题
 
 **手机顶部横幅「未连接」**
-数据线松了 / 手机锁屏输密码后中断 / Mac 睡眠。iOS 解锁后会自动恢复；睡眠唤醒后等 2–3 秒。
+数据线模式：数据线松了 / 手机锁屏输密码后中断 / Mac 睡眠。iOS 解锁后会自动恢复；睡眠唤醒后等 2–3 秒。同一网络模式：检查手机与 Mac 是否在同一个 Wi-Fi、Mac IP/令牌是否填对、Mac 服务是否已用 `PANEL_BIND=0.0.0.0` 重启。
+
+**同一网络模式连不上（或设置里没有反应）**
+1. Mac 端默认只监听 `127.0.0.1`。用菜单栏 App 自管服务时，打开“允许同一网络连接（iPhone 直连）”会自动按 `PANEL_BIND=0.0.0.0` 和 `PANEL_TOKEN=<令牌>` 重启；若服务由 LaunchAgent 管理（含手工 plist / 旧 pkg），需手动在这份 plist 的 `EnvironmentVariables` 加入：
+
+   ```xml
+   <key>PANEL_BIND</key><string>0.0.0.0</string>
+   <key>PANEL_TOKEN</key><string>你的令牌</string>
+   ```
+
+   然后 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
+2. 在 Mac 上查局域网 IP：系统设置 → Wi-Fi → 详情，或 `ipconfig getifaddr en0`；手机与 Mac 必须同一个 Wi-Fi 网段（访客网络/AP 隔离会挡住互访）。
+3. 手机 App 点左上角状态胶囊 → 连接设置 → 选“同一网络” → 填 IP（例如 `192.168.1.10`，端口固定 8787）和访问令牌 → 保存并应用。成功后状态胶囊显示“同一网络”。
+4. 若 Mac 设置了 `PANEL_TOKEN`，Mac 浏览器打开面板要带令牌：`http://127.0.0.1:8787/?token=<令牌>`；`/healthz` 除外，其余 API 与 `/cmd` 没带令牌会返回 401。
 
 **数据不动了**
-`launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`（采样和同步是同一个进程，重启它等于两者一起重启）；还不行就 `xcrun devicectl list devices` 看手机是否 paired。
+数据线模式：`launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`（采样和同步是同一个进程，重启它等于两者一起重启）；还不行就 `xcrun devicectl list devices` 看手机是否 paired。同一网络模式：在 Mac 上 `curl http://127.0.0.1:8787/healthz` 确认服务在跑，再检查手机网络/令牌。
 
 **日志里出现「手机未连接（数据线松了 / 屏幕没解锁？）」**
 这是真的没连上：`ioreg -p IOUSB -w0 -l | grep "USB Product Name"` 里应该能看到 iPhone，看不到就换线 / 换口 / 解锁屏幕。同步桥此时每 2 秒试一次，插回去会自动接着推，不用重启任何东西。
@@ -279,16 +316,30 @@ tail -2 /tmp/deskpanel-sync.log   # 出现「指令 ping 已执行」即反向�
 **换手机 / 换 UDID**
 更新项目根目录的 `.udid`（或 `export UDID=<新设备UDID>`）；`tools/usb-sync.mjs`、`tools/usbmux.mjs`、`ios/install.sh`、`ios/resign.sh`、`ios/一键重签.command` 都会自动读取。
 
-## 五、桌面浏览器预览（仅本机）
+## 五、同一网络连接（可选，默认关闭）
 
-服务只监听 `127.0.0.1:8787`，手机和其他设备都连不进来。Mac 上想快速看同一套设计的网页版时：
+**手机端**：App 左上角状态胶囊 → 连接设置 → “同一网络” → 填 Mac IP 与访问令牌 → 保存并应用。整个 App 只用同一时间选中的那一种方式：数据线模式继续读写 `Documents/*.json`；同一网络模式只走 HTTP（不写 `cmd.json`），断线后自动重试，状态胶囊变回“未连接”。两种模式都可在同一页面切换回来。
+
+**Mac 端**（任选其一）：
+
+- 用菜单栏 App（DMG）自管服务：打开菜单里的 **允许同一网络连接（iPhone 直连）**，App 自动生成令牌并重启内置服务；菜单里可“复制访问令牌”。
+- 手工/LaunchAgent 方式：在对应 plist 的 `EnvironmentVariables` 加入 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<你的令牌>`（建议必填，否则同一 Wi-Fi 下任何设备都能读取数据并调音量/亮度/启动 App），然后 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。源码直接运行时也可 `PANEL_BIND=0.0.0.0 PANEL_TOKEN=xxx node server.mjs`。
+
+**设备型号**：
+- Mac 型号（`system_profiler SPHardwareDataType` / `sysctl hw.model`）在 `/api/stats` 的 `macModel`/`macModelName`，显示在手机第 1 页主机名下方。
+- iPhone 型号（`sysctl hw.machine` + 映射表，未知回退原始标识）通过数据线的 `Documents/device.json` 或同一网络的 `POST /api/device` 上报，Mac 浏览器版页脚会显示已登记的手机型号；手机「连接设置」里显示本机型号与系统。
+- `PANEL_TOKEN` 同时保护页面、`/api/*`、`POST /cmd`、`POST /api/device`；`GET /healthz` 保持开放以便探活。不要把端口映射到公网。
+
+## 六、桌面浏览器预览（仅本机）
+
+服务默认只监听 `127.0.0.1:8787`，手机和其他设备都连不进来。Mac 上想快速看同一套设计的网页版时（若设置了 `PANEL_TOKEN`，用 `http://127.0.0.1:8787/?token=<令牌>` 打开）：
 
 1. 在 Mac 浏览器打开 `http://127.0.0.1:8787`。
 2. 网页版只读、不支持手机端手势；正式使用仍以 App 为准。
 
-这样可以把「本机调试」和「手机显示」彻底分开，不会产生任何局域网流量。
+这样可以把「本机调试」和「手机显示」彻底分开。开启同一网络连接后，Mac 浏览器版也可以用 `http://<MacIP>:8787/?token=<令牌>` 从同一 Wi-Fi 的设备打开。
 
-## 六、长期使用
+## 七、长期使用
 
 - **供电**：iPhone 12 无「充电上限」。长期满电+发热会加速老化，建议 5W/12W 慢充，或智能插座每天断几小时让电量落到 50% 左右。
 - **发热**：别贴着显示器出风口或阳光直射；去掉壳子更凉。

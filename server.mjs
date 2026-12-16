@@ -10,6 +10,11 @@ import { current as kugouCurrent, control as kugouControl, coverUrl as kugouCove
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(__dirname, 'web');
 const PORT = Number(process.env.PANEL_PORT || 8787);
+// 默认只绑定本机（安全默认）；同一 Wi-Fi 直连时显式设 PANEL_BIND=0.0.0.0，
+// 并强烈建议同时设置 PANEL_TOKEN（设置后除 /healthz 外所有请求都要带令牌）。
+const BIND = String(process.env.PANEL_BIND || '127.0.0.1').trim() || '127.0.0.1';
+const TOKEN = String(process.env.PANEL_TOKEN || '');
+const IS_LOOPBACK = BIND === '127.0.0.1' || BIND === 'localhost' || BIND === '::1';
 
 const state = {
   cpu: null, cpuHist: [],
@@ -20,6 +25,10 @@ const state = {
   media: null,
   chip: '—',
   load: [0, 0, 0],
+  macModel: '',
+  macModelName: '',
+  lanIp: null,
+  phone: null,
 };
 
 let hits = 0;
@@ -617,6 +626,85 @@ async function sampleOs() {
   if (out.trim()) state.osver = out.trim();
 }
 
+/* ---------- Mac 型号 / 局域网 IP（异步探测 + 缓存，不阻塞请求） ---------- */
+function parseHardware(out) {
+  const pick = (label) => {
+    const m = String(out || '').match(new RegExp('^\\s*' + label + ':\\s*(.+)$', 'm'));
+    return m ? m[1].trim() : '';
+  };
+  return { id: pick('Model Identifier'), name: pick('Model Name') };
+}
+
+async function detectMacModel() {
+  try {
+    const out = await run('system_profiler SPHardwareDataType 2>/dev/null', 10000);
+    const p = parseHardware(out);
+    let id = p.id;
+    if (!id) id = (await run('sysctl -n hw.model 2>/dev/null', 3000)).trim();
+    if (id) {
+      state.macModel = id;
+      state.macModelName = p.name || '';
+      console.log('[desk-panel] Mac 型号：' + (p.name ? p.name + ' / ' : '') + id);
+    }
+  } catch (e) { /* 保留空字符串，页面自行隐藏 */ }
+}
+
+function isIPv4(s) {
+  return /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(String(s || '').trim());
+}
+
+let lanIpDetecting = false;
+async function detectLanIp() {
+  if (lanIpDetecting) return;
+  lanIpDetecting = true;
+  try {
+    let ip = '';
+    for (const iface of ['en0', 'en1']) {
+      const v = (await run('/usr/sbin/ipconfig getifaddr ' + iface + ' 2>/dev/null', 2500)).trim();
+      if (isIPv4(v)) { ip = v; break; }
+    }
+    if (!ip) {
+      // Wi-Fi 关掉 / 用有线 / 默认路由走别的网卡时，跟随默认路由的接口
+      const route = await run('/sbin/route -n get default 2>/dev/null', 2500);
+      const m = route.match(/^\s*interface:\s*(\S+)/m);
+      if (m && /^en\d+$/.test(m[1]) && m[1] !== 'en0' && m[1] !== 'en1') {
+        const v = (await run('/usr/sbin/ipconfig getifaddr ' + m[1] + ' 2>/dev/null', 2500)).trim();
+        if (isIPv4(v)) ip = v;
+      }
+    }
+    const next = ip || null;
+    if (next !== state.lanIp) {
+      state.lanIp = next;
+      console.log('[desk-panel] 局域网 IP：' + (next || '未检测到'));
+    }
+  } catch (e) {
+    state.lanIp = state.lanIp || null;
+  } finally {
+    lanIpDetecting = false;
+  }
+}
+
+/* ---------- 手机设备登记（USB 同步桥或 LAN 手机 POST /api/device 都会写这里） ---------- */
+function cleanDeviceText(v, max) {
+  return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+function registerDevice(obj) {
+  const prev = state.phone || {};
+  const model = cleanDeviceText(obj.model, 80);
+  const identifier = cleanDeviceText(obj.identifier, 80);
+  const name = cleanDeviceText(obj.name, 120);
+  const os = cleanDeviceText(obj.os, 60);
+  if (!model && !identifier) return null;
+  state.phone = {
+    model: model || prev.model || '',
+    identifier: identifier || prev.identifier || '',
+    name: name || prev.name || '',
+    os: os || prev.os || '',
+    at: Date.now(),
+  };
+  return state.phone;
+}
+
 /* ============================================================
    播放列表缓存（对应需求 3）
    ------------------------------------------------------------
@@ -1053,6 +1141,15 @@ async function buildIcons() {
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
+  // 设置了 PANEL_TOKEN 后，除 /healthz 外所有请求（页面、API、/cmd）都必须带令牌：
+  //   ?token=xxx  或请求头  x-axiom-token: xxx
+  if (TOKEN && u.pathname !== '/healthz') {
+    const supplied = u.searchParams.get('token') || String(req.headers['x-axiom-token'] || '');
+    if (supplied !== TOKEN) {
+      res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(JSON.stringify({ ok: false, error: 'unauthorized', hint: '需要 ?token= 或 x-axiom-token 请求头' }));
+    }
+  }
   if (u.pathname === '/api/stats') {
     hits += 1;
     const body = JSON.stringify({
@@ -1078,6 +1175,10 @@ const server = http.createServer((req, res) => {
       host: os.hostname(),
       ip: '127.0.0.1',
       port: PORT,
+      macModel: state.macModel || '',
+      macModelName: state.macModelName || '',
+      lanIp: state.lanIp || null,
+      phone: state.phone || null,
     });
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(body);
@@ -1134,6 +1235,23 @@ const server = http.createServer((req, res) => {
     const body = JSON.stringify({ rev: icons.rev, icons: icons.map });
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(body);
+  }
+  if ((u.pathname === '/api/device' || u.pathname === '/device') && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 16384) req.destroy(); });
+    req.on('end', () => {
+      let obj = {};
+      try { obj = JSON.parse(body || '{}') || {}; } catch { /* ignore */ }
+      const phone = registerDevice(obj);
+      if (!phone) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false, error: 'model or identifier required' }));
+      }
+      console.log('[device] 已登记手机：' + (phone.model || '?') + (phone.identifier ? ' (' + phone.identifier + ')' : '') + (phone.name ? ' · ' + phone.name : ''));
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, phone }));
+    });
+    return;
   }
   if (u.pathname === '/cmd' && req.method === 'POST') {
     let body = '';
@@ -1225,6 +1343,7 @@ const server = http.createServer((req, res) => {
 
 sampleCpu(); sampleMem(); sampleDisk(); sampleNet(); sampleBatt(); sampleChip(); sampleOs(); sampleMedia();
 scanApps(); scanPlaylists(); readVolume(); readBrightness();
+detectMacModel(); detectLanIp();
 setTimeout(() => buildIcons(), 5000);
 // 采样频率：CPU 靠 os.cpus() 差分（不 spawn 子进程），其余都是外部命令，能省就省
 setInterval(sampleMedia, 2500);
@@ -1239,13 +1358,27 @@ setInterval(readVolume, 1000);
 setInterval(readBrightness, 1200);
 setInterval(scanApps, 600000);
 setInterval(() => buildIcons(), 600000);
+setInterval(detectLanIp, 60000);
 
 process.on('SIGTERM', () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 1000); });
 process.on('SIGINT', () => process.exit(0));
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log('[desk-panel] listening on http://127.0.0.1:' + PORT + ' (仅本机)');
+server.listen(PORT, BIND, () => {
+  console.log('[desk-panel] listening on http://' + BIND + ':' + PORT + (IS_LOOPBACK ? ' (仅本机)' : ' (局域网可访问)'));
   console.log('[desk-panel] host=' + os.hostname() + ' chip=' + state.chip + ' node=' + process.version);
+  if (TOKEN) {
+    console.log('[desk-panel] PANEL_TOKEN 已启用：除 /healthz 外所有请求都需 ?token= 或 x-axiom-token 请求头');
+  } else if (!IS_LOOPBACK) {
+    console.log('[desk-panel] ⚠️ 风险提示：PANEL_BIND=' + BIND + ' 且未设置 PANEL_TOKEN，同一局域网内任何设备都能读取数据并控制这台 Mac（音量/亮度/启动应用）。请设置 PANEL_TOKEN=你的令牌 后重启。');
+  } else {
+    console.log('[desk-panel] 未设置 PANEL_TOKEN：当前仅绑定本机所以不鉴权是安全的；如果把 PANEL_BIND 改为 0.0.0.0，请务必同时设置 PANEL_TOKEN，否则同网设备无需令牌即可访问。');
+  }
   // 数据线同步桥跑在同一个进程里（原来它是第二个 node 进程，两个 LaunchAgent）
-  startSync({ base: 'http://127.0.0.1:' + PORT });
+  // PANEL_NO_SYNC=1 仅供测试：跳过同步桥，避免 devicectl 操作用户真机。
+  const noSync = process.env.PANEL_NO_SYNC === '1' || process.env.PANEL_USB_SYNC === '0';
+  if (noSync) {
+    console.log('[desk-panel] PANEL_NO_SYNC=1：数据线同步桥未启动（测试模式）');
+  } else {
+    startSync({ base: 'http://127.0.0.1:' + PORT, token: TOKEN });
+  }
 });

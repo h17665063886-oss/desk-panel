@@ -42,6 +42,9 @@ export function startSync(opts = {}) {
   }
   const BUNDLE = opts.bundle || process.env.BUNDLE || 'com.juzhi.deskpanel';
   const BASE = opts.base || process.env.BASE || 'http://127.0.0.1:8787';
+  // server 设置了 PANEL_TOKEN 时，同步桥自己的本机请求也要带令牌
+  const TOKEN = String(opts.token != null ? opts.token : (process.env.PANEL_TOKEN || ''));
+  const withToken = (u) => TOKEN ? u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN) : u;
   // 节奏：1 秒一次（原来是 0.9 秒，还额外每轮两次 devicectl，太重）。
   const INTERVAL = Math.max(300, Number(opts.interval || process.env.INTERVAL || 1000));
 
@@ -60,7 +63,11 @@ export function startSync(opts = {}) {
   const ICONS_TMP = path.join(os.tmpdir(), 'deskpanel-icons.json');
   const CTRL_TMP = path.join(os.tmpdir(), 'deskpanel-controls.json');
   const COVERS_TMP = path.join(os.tmpdir(), 'deskpanel-covers.json');
+  const DEVICE_TMP = path.join(os.tmpdir(), 'deskpanel-device.json');
   let lastPlRev = -1, lastAppsRev = -1, lastIconsRev = -1, lastCtrlRev = -1, lastCoversRev = -1;
+  const DEVICE_EVERY = Math.max(3000, Number(opts.deviceEvery || process.env.DEVICE_PULL_MS || 15000));
+  let lastDeviceAt = 0;
+  let lastDeviceLog = '';
 
   let lastSweepAt = 0;
   let coolUntil = 0;          // 连续卡死后进入冷却，避免把设备端 DeviceFS 打得更死
@@ -135,7 +142,11 @@ export function startSync(opts = {}) {
     '--domain-identifier', BUNDLE, '--source', src, '--destination', dest];
 
   async function getJSON(url) {
-    const res = await fetch(url, { signal: AbortSignal.timeout(2000), cache: 'no-store' });
+    const res = await fetch(withToken(url), {
+      signal: AbortSignal.timeout(2000),
+      cache: 'no-store',
+      headers: TOKEN ? { 'x-axiom-token': TOKEN } : undefined,
+    });
     if (!res.ok) throw new Error('接口 ' + new URL(url).pathname + ' 返回 ' + res.status);
     return await res.json();
   }
@@ -236,6 +247,33 @@ export function startSync(opts = {}) {
     }
   }
 
+  // 设备信息：App 只在 USB 模式写 Documents/device.json；每 15 秒（及启动时）
+  // 从手机拉一次并登记到服务端 /api/device，这样 Mac 页面能显示手机型号。
+  async function pullDevice(force) {
+    if (!force && Date.now() - lastDeviceAt < DEVICE_EVERY) return;
+    lastDeviceAt = Date.now();
+    try { fs.unlinkSync(DEVICE_TMP); } catch (e) {}
+    const r = await dev(getArgs('Documents/device.json', DEVICE_TMP));
+    if (r.code !== 0) return;   // 文件尚未生成（旧版 App / 手机处于 LAN 模式）时静默跳过
+    let j;
+    try { j = JSON.parse(fs.readFileSync(DEVICE_TMP, 'utf8')); } catch (e) { return; }
+    if (!j || typeof j !== 'object') return;
+    const payload = JSON.stringify({
+      model: j.model, identifier: j.identifier, name: j.name, os: j.os, ts: j.ts,
+    });
+    const res = await fetch(withToken(BASE + '/api/device'), {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, TOKEN ? { 'x-axiom-token': TOKEN } : {}),
+      body: payload,
+      signal: AbortSignal.timeout(3000),
+    });
+    const label = String(j.model || j.identifier || '?');
+    if (res.ok && label !== lastDeviceLog) {
+      lastDeviceLog = label;
+      console.log('[' + stamp() + '] 手机型号已登记：' + label + (j.identifier ? ' (' + j.identifier + ')' : ''));
+    }
+  }
+
   // ---------- 反向：播放控制 ----------
   let lastSeq = 0;
   let fastUntil = 0;
@@ -262,9 +300,9 @@ export function startSync(opts = {}) {
     if (seq <= lastSeq) return;
     lastSeq = seq;
 
-    const res = await fetch(BASE + '/cmd', {
+    const res = await fetch(withToken(BASE + '/cmd'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: Object.assign({ 'content-type': 'application/json' }, TOKEN ? { 'x-axiom-token': TOKEN } : {}),
       body: JSON.stringify(j),
       signal: AbortSignal.timeout(3000)
     });
@@ -331,13 +369,17 @@ export function startSync(opts = {}) {
   async function loop() {
     console.log('[' + stamp() + '] 数据线同步已启动 → ' + BUNDLE + '，节奏 ' + INTERVAL + 'ms（指令优先，devicectl 超时 ' + COPY_TIMEOUT + 's / 看门狗 ' + HARD_TIMEOUT + 'ms）');
     killStrays();
+    let warmOk = false;
     try {
       await serial(() => pushState(30000, 25));   // 冷启动第一次 copy 常要 10 秒以上
       console.log('[' + stamp() + '] 通道预热完成');
+      warmOk = true;
     } catch (e) {
       console.log('[' + stamp() + '] 预热未成功（' + e.message + '），进入常规重试');
     }
     try { await serial(syncExtras); } catch (e) { /* 首次同步失败不阻塞主循环 */ }
+    // 只有通道预热成功才在启动时拉 device.json；离线时等主循环首次推送成功后再拉，避免额外阻塞
+    if (warmOk) { try { await serial(() => pullDevice(true)); } catch (e) { /* 设备信息首次拉取失败不影响主循环 */ } }
     let lastLoopAt = Date.now();
     let lastExtraAt = 0;
     let lastPushOkAt = Date.now();
@@ -451,6 +493,9 @@ export function startSync(opts = {}) {
       }
       if (s) {
         try { await serial(syncCovers); } catch (e) { /* 下一轮再试 */ }
+      }
+      if (s && Date.now() - lastDeviceAt >= DEVICE_EVERY) {
+        try { await serial(pullDevice); } catch (e) { /* 下一轮再试，不打断状态推送 */ }
       }
       if (s && Date.now() - lastExtraAt > 1000) {
         lastExtraAt = Date.now();
