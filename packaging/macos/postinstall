@@ -126,5 +126,5 @@ done
 echo "AXIOM: 应用已安装到 $APP_PATH，LaunchAgent 已写入 $LA_DIR。"
 echo "AXIOM: 请把 iPhone 的 UDID 写入 $CFG_DIR/.udid，然后执行："
 echo "AXIOM: launchctl kickstart -k gui/$CONSOLE_UID/com.juzhi.deskpanel.server"
-echo "AXIOM: 打开 http://127.0.0.1:$PANEL_PORT 验证面板。"
+echo "AXIOM: 启动 iPhone App 并通过数据线连接，或在 Mac 桌面 App 中开启同一网络连接。"
 exit 0

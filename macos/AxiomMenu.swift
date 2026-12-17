@@ -2,7 +2,7 @@
 //
 // SwiftUI App（MenuBarExtra + 主窗口首页）+ 少量 AppKit 辅助：
 //   - 每 2 秒探测 http://127.0.0.1:8787/healthz
-//   - 打开控制面板 / 启动 / 停止 / 重启本地服务
+//   - 启动 / 停止 / 重启本地服务
 //   - 启动后显示主窗口首页（AxiomHomeView），菜单栏保留轻量控制
 //   - 管理自启动 LaunchAgent（绝不覆盖或移除其它安装写入的 plist）
 //   - `--selftest`：不启动 UI，打印一行 JSON 后退出（不启动、不停止任何服务）
@@ -22,7 +22,7 @@ enum Axiom {
     static let bundleID = "com.juzhi.deskpanel.mac"
     static let label = "com.juzhi.deskpanel.server"
     static let port = 8787
-    static let panelURL = URL(string: "http://127.0.0.1:8787")!
+    static let baseURL = URL(string: "http://127.0.0.1:8787")!
     static let healthURL = URL(string: "http://127.0.0.1:8787/healthz")!
     static let repositoryURL = URL(string: "https://github.com/h17665063886-oss/desk-panel")!
 
@@ -790,10 +790,6 @@ final class ServiceModel: ObservableObject {
         feedback = "访问令牌已复制到剪贴板。"
     }
 
-    func openPanel() {
-        NSWorkspace.shared.open(Axiom.panelURL)
-    }
-
     func openRepository() {
         NSWorkspace.shared.open(Axiom.repositoryURL)
     }
@@ -920,8 +916,6 @@ struct MenuContent: View {
                 Text("提示：\(model.feedback)")
             }
             Divider()
-            Button("打开控制面板") { model.openPanel() }
-            Divider()
             Button("启动服务") { model.startService() }
                 .disabled(model.busy)
             Button("停止服务") { model.stopService() }
@@ -969,7 +963,6 @@ struct MenuContent: View {
             }
             Divider()
             Button("打开服务日志") { model.openLog() }
-            Text("访问方式：本机浏览器打开 http://127.0.0.1:8787")
             Text("默认只监听本机 127.0.0.1；iPhone 可经数据线或同一网络连接。")
             Divider()
             Text("AXIOM 桌搭监控台")

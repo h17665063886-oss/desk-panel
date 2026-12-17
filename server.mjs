@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { startSync } from './tools/usb-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB = path.join(__dirname, 'web');
 const PORT = Number(process.env.PANEL_PORT || 8787);
 // 默认只绑定本机（安全默认）；同一 Wi-Fi 直连时显式设 PANEL_BIND=0.0.0.0，
 // 并强烈建议同时设置 PANEL_TOKEN（设置后除 /healthz 外所有请求都要带令牌）。
@@ -1068,7 +1067,7 @@ async function buildIcons() {
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
-  // 设置了 PANEL_TOKEN 后，除 /healthz 外所有请求（页面、API、/cmd）都必须带令牌：
+  // 设置了 PANEL_TOKEN 后，除 /healthz 外所有请求（API、/cmd）都必须带令牌：
   //   ?token=xxx  或请求头  x-axiom-token: xxx
   if (TOKEN && u.pathname !== '/healthz') {
     const supplied = u.searchParams.get('token') || String(req.headers['x-axiom-token'] || '');
@@ -1090,7 +1089,7 @@ const server = http.createServer((req, res) => {
       netHist: state.netHist,
       battery: state.battery,
       media: state.media,
-      // 保留扁平字段兼容网页；rev/vals 供手机端去重与解码。
+      // 保留扁平字段兼容；rev/vals 供手机端去重与解码。
       ctl: { ...CTRL, rev: ctrlRev, vals: CTRL },
       chip: state.chip,
       osver: state.osver || '',
@@ -1248,17 +1247,6 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     return res.end('ok');
-  }
-  if (u.pathname === '/' || u.pathname === '/index.html') {
-    fs.readFile(path.join(WEB, 'index.html'), (err, buf) => {
-      if (err) {
-        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
-        return res.end('missing web/index.html');
-      }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(buf);
-    });
-    return;
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');

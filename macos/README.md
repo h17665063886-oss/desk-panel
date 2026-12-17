@@ -1,6 +1,6 @@
 # AXIOM 桌搭监控台 · macOS 桌面应用（主窗口 + 菜单栏）
 
-`AXIOM 桌搭监控台.app` 是 AXIOM 桌搭小屏项目的 Mac 桌面入口：启动后直接打开主窗口首页，展示本机实时状态（CPU / 内存 / 硬盘 / 电池、已登记 iPhone、局域网开关、自启动与工具入口），同时在菜单栏提供轻量控制（探测本机服务 `http://127.0.0.1:8787/healthz`、打开控制面板、启停本机服务、管理自启动 LaunchAgent），并可选开启同一网络连接。它本身不采样、不监听端口；真正的服务仍然由仓库根目录的 `server.mjs`（Node）提供。
+`AXIOM 桌搭监控台.app` 是 AXIOM 桌搭小屏项目的 Mac 桌面入口：启动后直接打开主窗口首页，展示本机实时状态（CPU / 内存 / 硬盘 / 电池、已登记 iPhone、局域网开关、自启动与工具入口），同时在菜单栏提供轻量控制（探测本机服务 `http://127.0.0.1:8787/healthz`、启停本机服务、管理自启动 LaunchAgent），并可选开启同一网络连接。仓库不再提供网页版控制台；它本身不采样、不监听端口，真正的服务仍然由仓库根目录的 `server.mjs`（Node）提供。
 
 - 应用版本占位：`1.0.0`
 - Bundle ID：`com.juzhi.deskpanel.mac`
@@ -21,7 +21,7 @@ AXIOM 桌搭监控台.app/
 │       └── service/                       # 应用内置服务副本（App 自管时使用）
 │           ├── node                       # arm64 Node.js 运行时（构建时的 NODE_BIN）
 │           ├── server.mjs
-│           ├── tools/  web/  lyrics/
+│           ├── tools/  lyrics/
 │           ├── README.md                  # 本说明
 │           └── licenses/Node.js-NOTICE.txt（以及可用时的 Node.js-LICENSE.txt）
 ```
@@ -44,12 +44,12 @@ AXIOM 桌搭监控台.app/
 
 - 启动 App 即打开 `AXIOM 桌搭监控台` 主窗口（初始 1040×760，最小 900×620，自动记忆窗口位置）；同时作为普通前台 App 出现在 Dock、Cmd+Tab 和 Stage Manager 的独立舞台；关闭窗口不退出 App。
 - 首页每 2 秒读取 `http://127.0.0.1:8787/api/stats`（已开启同一网络连接并设置令牌时自动附带令牌），展示 CPU / 内存 / 硬盘 / 电池、本机型号与系统、已登记 iPhone 信息。
-- 首页提供本地服务状态与「打开控制面板 / 启动 / 重启」、同一网络开关与地址/令牌复制、自启动开关、服务日志 / GitHub / 网页控制面板 / 退出应用等入口。
+- 首页的「刷新数据」按钮会立即请求一次 `/api/stats`；页面本身每 2 秒自动刷新。
+- 首页提供本地服务状态与「刷新数据 / 启动 / 重启」、同一网络开关与地址/令牌复制、自启动开关、服务日志 / GitHub / 退出应用等入口。
 - 菜单栏的 **“显示主页面”** 或点击 Dock 图标可重新打开主窗口；App 在后台被再次打开（Finder / Spotlight / Dock 重新打开事件）时也会显示主窗口。
 
 ### 启动 / 停止 / 重启
 
-- **打开控制面板**：用默认浏览器打开 `http://127.0.0.1:8787`。
 - **启动服务**：若 healthz 已正常，只提示“服务已在运行”；否则：
   1. 若 `~/Library/LaunchAgents/com.juzhi.deskpanel.server.plist` 或 `/Library/LaunchAgents/com.juzhi.deskpanel.server.plist` 存在 → 执行 `launchctl kickstart -k gui/<uid>/com.juzhi.deskpanel.server`，服务由系统 LaunchAgent 管理。
   2. 都不存在 → 由 App 启动内置子进程：`Contents/Resources/service/node Contents/Resources/service/server.mjs`，工作目录为 `service/`，环境变量 `PANEL_PORT=8787`、`HOME=<用户主目录>`、`PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`、`AUTO_REBOOT=0`、`INTERVAL=1000`（若已开启“允许同一网络连接”，另加 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<令牌>`），stdout / stderr 分别追加到 `/tmp/deskpanel-app-server.log`、`/tmp/deskpanel-app-server.err.log`。
@@ -76,13 +76,13 @@ AXIOM 桌搭监控台.app/
 - 打开开关时自动生成 16 位十六进制访问令牌并保存（UserDefaults），菜单里显示“复制访问令牌”和手机要填的 Mac 地址（如 `192.168.1.10:8787`）。
 - **App 自管服务**（或尚未启动服务时）：立即按新环境变量（`PANEL_BIND=0.0.0.0`、`PANEL_TOKEN=<令牌>`）重启/启动服务，无需手动操作。
 - **LaunchAgent 管理的服务**（含旧 `.pkg` 或手工创建的 plist）：本 App 不会改写现有启动项，只在菜单提示需要在 plist 的 `EnvironmentVariables` 里加入 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<令牌>`，然后执行 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
-- 开启后，在同一 Wi-Fi 下给 iPhone App 的「连接设置」填 Mac IP（端口固定 8787）和上面的令牌，并把连接方式切到“同一网络”。令牌同时保护页面、API 和 `/cmd`；`/healthz` 仍无需令牌用于状态探测。
+- 开启后，在同一 Wi-Fi 下给 iPhone App 的「连接设置」填 Mac IP（端口固定 8787）和上面的令牌，并把连接方式切到“同一网络”。令牌同时保护 API 和 `/cmd`；`/healthz` 仍无需令牌用于状态探测。
 
 ### 关于区与退出
 
 - 显示“版本 x.y.z”，读取自应用 `Info.plist` 的 `CFBundleShortVersionString`。
 - “打开 GitHub 仓库”用默认浏览器打开 <https://github.com/h17665063886-oss/desk-panel>。
-- “访问方式”是纯信息展示：浏览器打开 `http://127.0.0.1:8787`；默认只监听本机回环地址，iPhone 可经数据线或（开启后）同一网络连接。
+- “服务地址”是纯信息展示：`http://127.0.0.1:8787` 仅用于 iPhone 同一网络模式连接本机 API；默认只监听本机回环地址，iPhone 也可经数据线连接。仓库不再提供浏览器版控制台。
 - “退出 AXIOM 桌搭监控台”或 Cmd+Q：若存在 App 自管子进程，先 `terminate()` 并等待退出（最多约 3 秒，再兜底 `SIGKILL`）后退出；LaunchAgent 管理的服务不受影响。
 - 单实例保护：启动完成时用 `NSRunningApplication` 查找同 bundle id 的其它运行实例，存在则本实例安静退出。
 
@@ -133,11 +133,11 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
 
 脚本流程（`set -euo pipefail`，自行定位仓库根目录，`mktemp -d` + `trap` 清理临时构建目录，可重复运行）：
 
-1. 校验 `NODE_BIN` 可执行且 `process.arch == arm64`，校验 `macos/AxiomHomeView.swift`、`macos/AxiomMenu.swift`、`macos/Info.plist`、iOS AppIcon 源图、`server.mjs`、`tools/`、`web/`、`lyrics/` 存在。
+1. 校验 `NODE_BIN` 可执行且 `process.arch == arm64`，校验 `macos/AxiomHomeView.swift`、`macos/AxiomMenu.swift`、`macos/Info.plist`、iOS AppIcon 源图、`server.mjs`、`tools/`、`lyrics/` 存在。
 2. 用 `xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos13.0 macos/AxiomHomeView.swift macos/AxiomMenu.swift` 编译 `Contents/MacOS/AXIOM DeskPanel`。
 3. 基于 `macos/Info.plist` 用 `PlistBuddy` 写 `CFBundleShortVersionString`（`VERSION`）与 `CFBundleVersion=1`，`plutil -lint` 校验。
 4. 从 1024×1024 的 `ios/DeskPanel/Assets.xcassets/AppIcon.appiconset/AppIcon.png` 用 `sips` 生成 16/32/128/256/512 及 @2x 的 `AppIcon.iconset`，`iconutil -c icns` 得到 `Contents/Resources/AppIcon.icns`。
-5. 组装 `Contents/Resources/service/`：`node`（复制 `NODE_BIN`）、`server.mjs`、整个 `tools/`（跳过 `node_modules`）、`web/`、`lyrics/`、本说明 `README.md`、`licenses/Node.js-NOTICE.txt`（写明 Node 版本、MIT、第三方组件说明与上游 LICENSE 链接；若 Node 发行目录带 `LICENSE` 则另存 `Node.js-LICENSE.txt`）。
+5. 组装 `Contents/Resources/service/`：`node`（复制 `NODE_BIN`）、`server.mjs`、整个 `tools/`（跳过 `node_modules`）、`lyrics/`、本说明 `README.md`、`licenses/Node.js-NOTICE.txt`（写明 Node 版本、MIT、第三方组件说明与上游 LICENSE 链接；若 Node 发行目录带 `LICENSE` 则另存 `Node.js-LICENSE.txt`）。
 6. `chmod -R u+rwX,go+rX` 整个 app，确保主程序与 `node` 为 `+x`；`xattr -cr`；`codesign --force --deep --sign -` ad-hoc 签名；`codesign --verify --deep --strict` 自检。
 7. `ditto` 复制 app 到 staging，`ln -s /Applications staging/Applications`，`hdiutil create -volname "AXIOM DeskPanel" -srcfolder staging -ov -format UDZO "$OUT_DIR/AXIOM-DeskPanel-macOS-arm64-$VERSION.dmg"`。
    - 在某些受限沙箱（seatbelt 禁止 `hdiutil` 对新建设备执行 `newfs_apfs`，报 `Operation not permitted`）里，`hdiutil create -srcfolder` 会失败。脚本检测到失败后**自动回退**：`hdiutil makehybrid -hfs -hfs-volume-name "AXIOM DeskPanel"` 从 staging 生成 HFS 卷 → 挂到临时目录内的可写挂载点并用 `xattr -cr` 清掉 makehybrid 附带的 `com.apple.FinderInfo`（否则从卷上运行 `codesign --verify --deep --strict` 会报 detritus）→ `hdiutil detach` → `hdiutil convert -format UDZO` 压缩为最终 DMG。正常桌面环境不会走回退路径；两条路径产出的都是卷名为 `AXIOM DeskPanel`、包含 .app 与 Applications 链接的 UDZO 镜像。

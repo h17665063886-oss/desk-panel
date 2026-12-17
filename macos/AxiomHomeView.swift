@@ -134,7 +134,7 @@ final class HomeOverview: ObservableObject {
         inFlight = true
 
         let token = tokenProvider()
-        var components = URLComponents(string: Axiom.panelURL.appendingPathComponent("api/stats").absoluteString)!
+        var components = URLComponents(string: Axiom.baseURL.appendingPathComponent("api/stats").absoluteString)!
         if !token.isEmpty {
             components.queryItems = [URLQueryItem(name: "token", value: token)]
         }
@@ -337,11 +337,11 @@ struct AxiomHomeView: View {
                         Image(systemName: "link")
                             .font(.system(size: 10.5))
                             .foregroundStyle(HomeTheme.cyan)
-                        Text(Axiom.panelURL.absoluteString)
+                        Text(Axiom.baseURL.absoluteString)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(HomeTheme.sub)
                             .textSelection(.enabled)
-                        Text("可在手机或浏览器打开")
+                        Text("本机服务地址 · 仅供原生端连接")
                             .font(.system(size: 10.5))
                             .foregroundStyle(HomeTheme.faint)
                     }
@@ -369,7 +369,7 @@ struct AxiomHomeView: View {
             }
 
             HStack(spacing: 9) {
-                actionButton("打开控制面板", icon: "safari", kind: .primary, disabled: false) { model.openPanel() }
+                actionButton("刷新数据", icon: "arrow.triangle.2.circlepath", kind: .primary, disabled: false) { overview.fetch() }
                 actionButton("启动", icon: "play.fill", kind: .secondary, disabled: model.busy || model.isRunning) { model.startService() }
                 actionButton("重启", icon: "arrow.clockwise", kind: .secondary, disabled: model.busy || !model.isRunning) { model.restartService() }
                 if model.canStop {
@@ -696,7 +696,7 @@ struct AxiomHomeView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 toolButton("服务日志", icon: "doc.text") { model.openLog() }
                 toolButton("GitHub 仓库", icon: "chevron.left.forwardslash.chevron.right") { model.openRepository() }
-                toolButton("网页控制面板", icon: "safari") { model.openPanel() }
+                toolButton("刷新数据", icon: "arrow.triangle.2.circlepath") { overview.fetch() }
                 toolButton("退出应用", icon: "power", kind: .danger) { model.quit() }
             }
         }

@@ -42,6 +42,7 @@ if [ -e "$APP/embedded.mobileprovision" ]; then
 fi
 
 /usr/bin/ditto "$APP" "$WORK/Payload/DeskPanel.app"
+rm -f "$OUT_DIR/$IPA_NAME"
 (cd "$WORK" && /usr/bin/zip -qry "$OUT_DIR/$IPA_NAME" Payload)
 
 echo "✓ $OUT_DIR/$IPA_NAME"

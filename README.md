@@ -2,7 +2,7 @@
 
 把一台旧 iPhone 变成桌面上的「时钟 + Mac 监控台 + 音乐/系统控制面板」。数据默认走数据线；也可以在同一 Wi-Fi 下直连 Mac。
 
-iPhone 端是原生 SwiftUI App（不是网页套壳），Mac 端包含本地服务、数据线同步桥，以及一个可独立运行的桌面 App（主窗口 + 菜单栏）。
+iPhone 端是原生 SwiftUI App；Mac 端包含本地服务、数据线同步桥，以及一个可独立运行的桌面 App（主窗口 + 菜单栏）。仓库不再提供网页版控制台。
 
 | 数据看板 | 系统控制 | 播放页 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ iPhone 端是原生 SwiftUI App（不是网页套壳），Mac 端包含本地服
 - **系统控制**：真实调节 Mac 的音量、屏幕亮度和静音；Mac 端变化后约 2 秒内同步回手机滑杆与开关；支持 6 个常用应用快捷启动。
 - **连接方式**：默认走数据线文件通道，断开超过约 12 秒自动显示「未连接」；也可切换「同一网络」HTTP 直连。
 - **独立桌面 App**：启动即打开实时概览窗口，同时保留菜单栏入口；作为普通前台 App 出现在 Dock、Cmd+Tab 与前台调度（Stage Manager）中，拥有自己的舞台与焦点。
-- **统一配色**：iPhone 端、Mac 端与网页端统一采用 Catppuccin Mocha 深色色板，暗色环境下的层次更柔和、数据对比更清晰。
+- **统一配色**：iPhone 端与 Mac 端统一采用 Catppuccin Mocha 深色色板，暗色环境下的层次更柔和、数据对比更清晰。
 - **本地优先**：默认只监听 `127.0.0.1:8787`；不连接云端服务。开启同一网络访问后，除 `/healthz` 外全部接口都需要访问令牌。
 
 ## 安装包（已在仓库代码中）
@@ -58,7 +58,7 @@ shasum -a 256 -c SHA256SUMS.txt
 sudo installer -pkg AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg -target /
 ```
 
-文件安装到 `/Applications/AXIOM DeskPanel/`，并写入用户级 LaunchAgent：`com.juzhi.deskpanel.server` 与 `com.juzhi.deskpanel.resign`。服务随登录启动，控制面板在 `http://127.0.0.1:8787`。
+文件安装到 `/Applications/AXIOM DeskPanel/`，并写入用户级 LaunchAgent：`com.juzhi.deskpanel.server` 与 `com.juzhi.deskpanel.resign`。服务随登录启动并监听 `127.0.0.1:8787`，仅供 iPhone 数据线同步与同一网络直连使用。
 
 若系统提示未验证开发者，请右键 pkg →「打开」，或在「系统设置 → 隐私与安全性」中允许打开。
 
@@ -123,7 +123,7 @@ launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server
 
    然后执行 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
 
-同一网络模式下，iPhone 使用 URLSession 轮询 `/api/*` 并直接 `POST /cmd`，不会同时写 `cmd.json`。Mac 端默认只监听 `127.0.0.1:8787`；设置 `PANEL_TOKEN` 后，除 `/healthz` 外，页面、API 与 `/cmd` 都需要带 `?token=<令牌>` 或请求头 `x-axiom-token: <令牌>`。不要把这个端口暴露到公网。
+同一网络模式下，iPhone 使用 URLSession 轮询 `/api/*` 并直接 `POST /cmd`，不会同时写 `cmd.json`。Mac 端默认只监听 `127.0.0.1:8787`；设置 `PANEL_TOKEN` 后，除 `/healthz` 外，API 与 `/cmd` 都需要带 `?token=<令牌>` 或请求头 `x-axiom-token: <令牌>`。不要把这个端口暴露到公网。
 
 ## 数据流
 
@@ -153,7 +153,6 @@ Mac 服务会回读系统的真实音量、亮度和静音状态，并至少每 
 │   └── nowplaying              # 读取系统 Now Playing（含 .swift 源码）
 ├── ios/                        # SwiftUI iPhone App 工程、安装/重签脚本
 ├── macos/                      # 桌面 App 源码、Info.plist 与说明
-├── web/index.html              # 浏览器版面板
 ├── packaging/                  # pkg / DMG / IPA 打包脚本
 ├── dist/                       # 已构建安装包与 SHA256SUMS.txt
 ├── preview/                    # 界面预览截图

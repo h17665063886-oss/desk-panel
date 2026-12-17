@@ -25,7 +25,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/axiom-macos-pkg.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 APP_STAGE="$WORK/root$APP_DEST"
 SCRIPTS_STAGE="$WORK/scripts"
-mkdir -p "$APP_STAGE/tools" "$APP_STAGE/web" "$APP_STAGE/lyrics" "$APP_STAGE/licenses" "$SCRIPTS_STAGE" "$OUT_DIR"
+mkdir -p "$APP_STAGE/tools" "$APP_STAGE/lyrics" "$APP_STAGE/licenses" "$SCRIPTS_STAGE" "$OUT_DIR"
 
 install -m 755 "$NODE_BIN" "$APP_STAGE/node"
 install -m 644 "$ROOT/server.mjs" "$APP_STAGE/server.mjs"
@@ -36,7 +36,6 @@ for bin in nowplaying brightness; do
   install -m 755 "$ROOT/tools/$bin" "$APP_STAGE/tools/$bin"
 done
 install -m 755 "$ROOT/tools/resign-reminder.sh" "$APP_STAGE/tools/resign-reminder.sh"
-/usr/bin/ditto "$ROOT/web/index.html" "$APP_STAGE/web/index.html"
 /usr/bin/ditto "$ROOT/lyrics" "$APP_STAGE/lyrics"
 install -m 644 "$ROOT/README.md" "$APP_STAGE/README.md"
 

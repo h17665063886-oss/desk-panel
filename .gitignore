@@ -2,9 +2,6 @@
 .udid
 .env
 
-# Edge headless 临时配置（含浏览器缓存/Cookies）
-.edge-tmp/
-
 # 调试截图（体积大）
 preview/native/
 

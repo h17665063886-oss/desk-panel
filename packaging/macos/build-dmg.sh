@@ -74,7 +74,7 @@ NODE_VERSION="$("$NODE_BIN" --version 2>/dev/null || echo unknown)"
 [[ -f "$README_SRC" ]] || fail "缺少 $README_SRC"
 [[ -f "$ICON_SRC" ]] || fail "缺少应用图标源 $ICON_SRC"
 [[ -f "$REPO_DIR/server.mjs" ]] || fail "缺少 $REPO_DIR/server.mjs"
-for dir in tools web lyrics; do
+for dir in tools lyrics; do
   [[ -d "$REPO_DIR/$dir" ]] || fail "缺少目录 $REPO_DIR/$dir"
 done
 
@@ -104,7 +104,7 @@ MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 SVC_DIR="$RES_DIR/service"
 
-mkdir -p "$MACOS_DIR" "$RES_DIR" "$SVC_DIR/tools" "$SVC_DIR/web" "$SVC_DIR/lyrics" "$SVC_DIR/licenses"
+mkdir -p "$MACOS_DIR" "$RES_DIR" "$SVC_DIR/tools" "$SVC_DIR/lyrics" "$SVC_DIR/licenses"
 
 echo "AXIOM 桌搭监控台 ${VERSION}（Node ${NODE_VERSION}，${ARCH}）"
 echo "  仓库：$REPO_DIR"
@@ -153,11 +153,10 @@ iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns"
 
 # ---------- 4. 内置服务 ----------
 
-step "组装 Contents/Resources/service（node、server.mjs、tools、web、lyrics、licenses）"
+step "组装 Contents/Resources/service（node、server.mjs、tools、lyrics、licenses）"
 install -m 755 "$NODE_BIN" "$SVC_DIR/node"
 install -m 644 "$REPO_DIR/server.mjs" "$SVC_DIR/server.mjs"
 rsync -a --exclude 'node_modules' --exclude '.DS_Store' "$REPO_DIR/tools/" "$SVC_DIR/tools/"
-rsync -a --exclude 'node_modules' --exclude '.DS_Store' "$REPO_DIR/web/" "$SVC_DIR/web/"
 rsync -a --exclude '.DS_Store' "$REPO_DIR/lyrics/" "$SVC_DIR/lyrics/"
 install -m 644 "$README_SRC" "$SVC_DIR/README.md"
 
