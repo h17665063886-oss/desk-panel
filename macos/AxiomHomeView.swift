@@ -12,15 +12,43 @@ import Darwin
 // MARK: - 主题
 
 enum HomeTheme {
-    static let bg = Color(red: 0.016, green: 0.020, blue: 0.040)
-    static let ink = Color(red: 0.95, green: 0.96, blue: 1.0)
-    static let sub = Color(red: 0.66, green: 0.71, blue: 0.83)
-    static let faint = Color(red: 0.44, green: 0.49, blue: 0.62)
-    static let cyan = Color(red: 0.36, green: 0.78, blue: 1.0)
-    static let violet = Color(red: 0.62, green: 0.52, blue: 1.0)
-    static let mint = Color(red: 0.36, green: 0.88, blue: 0.63)
-    static let pink = Color(red: 0.96, green: 0.55, blue: 0.70)
-    static let amber = Color(red: 1.0, green: 0.78, blue: 0.42)
+    // 与 iOS 端共用的 Catppuccin Mocha 色板
+    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color {
+        Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+    }
+
+    static let crust = rgb(17, 17, 27)       // #11111B
+    static let mantle = rgb(24, 24, 37)      // #181825
+    static let base = rgb(30, 30, 46)        // #1E1E2E
+    static let surface0 = rgb(49, 50, 68)    // #313244
+    static let surface1 = rgb(69, 71, 90)    // #45475A
+    static let surface2 = rgb(88, 91, 112)   // #585B70
+    static let overlay0 = rgb(108, 112, 134)
+    static let overlay1 = rgb(127, 132, 156)
+    static let overlay2 = rgb(147, 153, 178)
+    static let subtext0 = rgb(166, 173, 200)
+    static let subtext1 = rgb(186, 194, 222)
+    static let text = rgb(205, 214, 244)
+
+    static let blue = rgb(137, 180, 250)
+    static let mauve = rgb(203, 166, 247)
+    static let green = rgb(166, 227, 161)
+    static let peach = rgb(250, 179, 135)
+    static let pink = rgb(245, 194, 231)
+    static let sky = rgb(137, 220, 235)
+    static let teal = rgb(148, 226, 213)
+    static let yellow = rgb(249, 226, 175)
+    static let red = rgb(243, 139, 168)
+
+    // 语义别名
+    static let bg = crust
+    static let ink = text
+    static let sub = subtext0
+    static let faint = overlay2
+    static let cyan = blue
+    static let violet = mauve
+    static let mint = green
+    static let amber = peach
     static let radius: CGFloat = 24
 }
 
@@ -152,25 +180,30 @@ final class HomeOverview: ObservableObject {
 struct HomeBackdrop: View {
     var body: some View {
         ZStack {
-            HomeTheme.bg
+            HomeTheme.crust
+            LinearGradient(
+                colors: [HomeTheme.mantle, HomeTheme.base.opacity(0.9), HomeTheme.crust],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
             GeometryReader { geo in
                 let span = max(geo.size.width, geo.size.height)
                 ZStack {
                     RadialGradient(
-                        colors: [HomeTheme.violet.opacity(0.28), .clear],
-                        center: .topLeading,
+                        colors: [HomeTheme.blue.opacity(0.22), .clear],
+                        center: .topTrailing,
                         startRadius: 10,
                         endRadius: span * 0.72
                     )
                     RadialGradient(
-                        colors: [HomeTheme.cyan.opacity(0.16), .clear],
-                        center: .bottomTrailing,
+                        colors: [HomeTheme.mauve.opacity(0.17), .clear],
+                        center: .bottomLeading,
                         startRadius: 10,
                         endRadius: span * 0.62
                     )
                     RadialGradient(
-                        colors: [HomeTheme.pink.opacity(0.08), .clear],
-                        center: .bottomLeading,
+                        colors: [HomeTheme.pink.opacity(0.06), .clear],
+                        center: .bottomTrailing,
                         startRadius: 10,
                         endRadius: span * 0.45
                     )
@@ -235,10 +268,10 @@ struct AxiomHomeView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(LinearGradient(colors: [HomeTheme.cyan, HomeTheme.violet], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 52, height: 52)
-                    .shadow(color: HomeTheme.violet.opacity(0.45), radius: 18, x: 0, y: 8)
+                    .shadow(color: HomeTheme.mauve.opacity(0.38), radius: 18, x: 0, y: 8)
                 Image(systemName: "bolt.horizontal.fill")
                     .font(.system(size: 23, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.82))
+                    .foregroundStyle(HomeTheme.crust.opacity(0.9))
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("AXIOM 桌搭监控台")
@@ -269,17 +302,17 @@ struct AxiomHomeView: View {
     private var statusPill: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(model.isRunning ? HomeTheme.mint : HomeTheme.pink)
+                .fill(model.isRunning ? HomeTheme.green : HomeTheme.red)
                 .frame(width: 7, height: 7)
-                .shadow(color: (model.isRunning ? HomeTheme.mint : HomeTheme.pink).opacity(0.5), radius: 5)
+                .shadow(color: (model.isRunning ? HomeTheme.green : HomeTheme.red).opacity(0.6), radius: 5)
             Text(model.isRunning ? "服务运行中" : "服务未启动")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(HomeTheme.ink)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Capsule().fill(Color.white.opacity(0.07)))
-        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .background(Capsule().fill(HomeTheme.surface0.opacity(0.66)))
+        .overlay(Capsule().stroke(HomeTheme.subtext1.opacity(0.18), lineWidth: 1))
     }
 
     // MARK: 本地服务
@@ -331,7 +364,8 @@ struct AxiomHomeView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.045)))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HomeTheme.surface0.opacity(0.55)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HomeTheme.subtext1.opacity(0.12), lineWidth: 1))
             }
 
             HStack(spacing: 9) {
@@ -348,7 +382,7 @@ struct AxiomHomeView: View {
     }
 
     private var serviceRing: some View {
-        let accent = model.isRunning ? HomeTheme.cyan : HomeTheme.pink
+        let accent = model.isRunning ? HomeTheme.blue : HomeTheme.red
         let name = (overview.stats?.macModelName?.isEmpty == false) ? overview.stats!.macModelName! : "本地服务"
         let chip = overview.stats?.chip ?? ""
         return ZStack {
@@ -356,12 +390,12 @@ struct AxiomHomeView: View {
                 .fill(RadialGradient(colors: [accent.opacity(0.22), .clear], center: .center, startRadius: 8, endRadius: 78))
                 .frame(width: 148, height: 148)
             Circle()
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(HomeTheme.surface1.opacity(0.85), lineWidth: 1)
                 .frame(width: 122, height: 122)
             Circle()
                 .trim(from: 0.06, to: 0.94)
                 .stroke(
-                    AngularGradient(colors: [HomeTheme.cyan, HomeTheme.violet, HomeTheme.cyan], center: .center),
+                    AngularGradient(colors: [HomeTheme.blue, HomeTheme.mauve, HomeTheme.sky, HomeTheme.blue], center: .center),
                     style: StrokeStyle(lineWidth: 3, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-100))
@@ -414,7 +448,7 @@ struct AxiomHomeView: View {
             if let error = overview.lastError {
                 Text("实时状态暂不可用：\(error)")
                     .font(.system(size: 11))
-                    .foregroundStyle(HomeTheme.pink)
+                    .foregroundStyle(HomeTheme.red)
             }
         }
     }
@@ -443,7 +477,7 @@ struct AxiomHomeView: View {
             value: percent(cpu),
             unit: "%",
             detail: detail,
-            color: HomeTheme.cyan,
+            color: HomeTheme.blue,
             progress: clamp((cpu ?? 0) / 100),
             spark: overview.stats?.cpuHist
         )
@@ -463,7 +497,7 @@ struct AxiomHomeView: View {
             value: percent(mem?.pct),
             unit: "%",
             detail: detail,
-            color: HomeTheme.violet,
+            color: HomeTheme.mauve,
             progress: clamp((mem?.pct ?? 0) / 100),
             spark: nil
         )
@@ -483,7 +517,7 @@ struct AxiomHomeView: View {
             value: percent(disk?.pct),
             unit: "%",
             detail: detail,
-            color: HomeTheme.amber,
+            color: HomeTheme.peach,
             progress: clamp((disk?.pct ?? 0) / 100),
             spark: nil
         )
@@ -522,7 +556,7 @@ struct AxiomHomeView: View {
                             .frame(width: 42, height: 42)
                         Image(systemName: "iphone")
                             .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(HomeTheme.mint)
+                            .foregroundStyle(HomeTheme.green)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(phone.model ?? "iPhone")
@@ -612,7 +646,7 @@ struct AxiomHomeView: View {
                 if model.agent.present && !model.agent.owned {
                     Text("当前 LaunchAgent 由其它安装管理，需在其 plist 里手动加入 PANEL_BIND 与 PANEL_TOKEN。")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(HomeTheme.amber)
+                        .foregroundStyle(HomeTheme.yellow)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("在 iPhone 的「连接设置」选择「同一网络」，填入上面地址与令牌。")
@@ -657,7 +691,7 @@ struct AxiomHomeView: View {
                 }
             }
             Rectangle()
-                .fill(Color.white.opacity(0.07))
+                .fill(HomeTheme.surface1.opacity(0.85))
                 .frame(height: 1)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 toolButton("服务日志", icon: "doc.text") { model.openLog() }
@@ -777,7 +811,7 @@ private extension View {
                         .fill(.ultraThinMaterial)
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(LinearGradient(
-                            colors: [Color.white.opacity(0.12), Color.white.opacity(0.035)],
+                            colors: [HomeTheme.surface0.opacity(0.74), HomeTheme.base.opacity(0.62)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ))
@@ -786,12 +820,12 @@ private extension View {
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(LinearGradient(
-                        colors: [Color.white.opacity(0.26), Color.white.opacity(0.05)],
+                        colors: [HomeTheme.subtext1.opacity(0.30), HomeTheme.surface1.opacity(0.38)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ), lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(0.36), radius: 22, x: 0, y: 12)
+            .shadow(color: Color.black.opacity(0.42), radius: 22, x: 0, y: 12)
     }
 }
 
@@ -839,7 +873,7 @@ struct HomeMetricTile: View {
                 .minimumScaleFactor(0.8)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule().fill(HomeTheme.surface1.opacity(0.85))
                     Capsule()
                         .fill(LinearGradient(colors: [color.opacity(0.72), color], startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(4, geo.size.width * CGFloat(min(max(progress, 0), 1))))
@@ -909,9 +943,9 @@ struct AxiomButtonStyle: ButtonStyle {
 
     private var foreground: Color {
         switch kind {
-        case .primary: return Color.black.opacity(0.84)
+        case .primary: return HomeTheme.crust
         case .secondary, .ghost: return HomeTheme.ink
-        case .danger: return HomeTheme.pink
+        case .danger: return HomeTheme.red
         }
     }
 
@@ -920,17 +954,17 @@ struct AxiomButtonStyle: ButtonStyle {
         switch kind {
         case .primary:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [HomeTheme.cyan, HomeTheme.violet], startPoint: .leading, endPoint: .trailing))
-                .shadow(color: HomeTheme.cyan.opacity(0.25), radius: 10, x: 0, y: 5)
+                .fill(LinearGradient(colors: [HomeTheme.blue, HomeTheme.mauve], startPoint: .leading, endPoint: .trailing))
+                .shadow(color: HomeTheme.blue.opacity(0.28), radius: 10, x: 0, y: 5)
         case .secondary:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.075))
+                .fill(HomeTheme.surface0.opacity(0.72))
         case .ghost:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.clear)
         case .danger:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(HomeTheme.pink.opacity(0.11))
+                .fill(HomeTheme.red.opacity(0.12))
         }
     }
 
@@ -941,10 +975,10 @@ struct AxiomButtonStyle: ButtonStyle {
             EmptyView()
         case .secondary:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(HomeTheme.subtext1.opacity(0.20), lineWidth: 1)
         case .danger:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(HomeTheme.pink.opacity(0.22), lineWidth: 1)
+                .stroke(HomeTheme.red.opacity(0.28), lineWidth: 1)
         }
     }
 }

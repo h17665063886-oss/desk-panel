@@ -673,18 +673,46 @@ final class PanelStore: ObservableObject {
 // MARK: - 主题
 
 enum T {
-    static let bg = Color(red: 6/255, green: 7/255, blue: 10/255)
-    static let card = Color.white.opacity(0.06)
-    static let line = Color.white.opacity(0.10)
-    static let dim = Color.white.opacity(0.55)
-    static let faint = Color.white.opacity(0.34)
-    static let cyan = Color(red: 0.36, green: 0.78, blue: 1.0)
-    static let violet = Color(red: 0.62, green: 0.52, blue: 1.0)
-    static let mint = Color(red: 0.35, green: 0.88, blue: 0.66)
-    static let amber = Color(red: 1.0, green: 0.72, blue: 0.32)
-    static let pink = Color(red: 1.0, green: 0.42, blue: 0.62)
+    // Catppuccin Mocha 色板（https://catppuccin.com/palette）
+    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color {
+        Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+    }
 
-    /// 原生 Liquid Glass（iOS 26+）；旧系统退回毛玻璃
+    static let crust = rgb(17, 17, 27)       // #11111B
+    static let mantle = rgb(24, 24, 37)      // #181825
+    static let base = rgb(30, 30, 46)        // #1E1E2E
+    static let surface0 = rgb(49, 50, 68)    // #313244
+    static let surface1 = rgb(69, 71, 90)    // #45475A
+    static let surface2 = rgb(88, 91, 112)   // #585B70
+    static let overlay0 = rgb(108, 112, 134)
+    static let overlay1 = rgb(127, 132, 156)
+    static let overlay2 = rgb(147, 153, 178)
+    static let subtext0 = rgb(166, 173, 200)
+    static let subtext1 = rgb(186, 194, 222)
+    static let text = rgb(205, 214, 244)
+
+    static let blue = rgb(137, 180, 250)
+    static let mauve = rgb(203, 166, 247)
+    static let green = rgb(166, 227, 161)
+    static let peach = rgb(250, 179, 135)
+    static let pink = rgb(245, 194, 231)
+    static let sky = rgb(137, 220, 235)
+    static let teal = rgb(148, 226, 213)
+    static let yellow = rgb(249, 226, 175)
+    static let red = rgb(243, 139, 168)
+
+    // 语义别名：沿用旧调用点的名称，但全部指向 Mocha 角色色。
+    static let bg = crust
+    static let card = base
+    static let line = surface1
+    static let dim = subtext0
+    static let faint = overlay2
+    static let cyan = blue
+    static let violet = mauve
+    static let mint = green
+    static let amber = peach
+
+    /// 原生 Liquid Glass（iOS 26+）；旧系统退回 Mocha 暗色玻璃
     @ViewBuilder
     static func glass<S: Shape>(_ shape: S) -> some View {
         Glassify(shape: shape)
@@ -706,9 +734,16 @@ struct GlassBackdrop<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
+                .overlay(shape.stroke(T.subtext1.opacity(0.16), lineWidth: 0.8))
         } else {
-            content.background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+            content.background(
+                shape.fill(LinearGradient(
+                    colors: [T.surface0.opacity(0.72), T.base.opacity(0.64)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+            )
+            .overlay(shape.stroke(T.subtext1.opacity(0.14), lineWidth: 0.8))
         }
     }
 }
@@ -719,10 +754,16 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+                .overlay(shape.stroke(T.subtext1.opacity(0.18), lineWidth: 0.8))
         } else {
-            self.background(Color.white.opacity(0.06), in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+            self.background(
+                shape.fill(LinearGradient(
+                    colors: [T.surface0.opacity(0.74), T.base.opacity(0.66)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+            )
+            .overlay(shape.stroke(T.subtext1.opacity(0.14), lineWidth: 0.8))
         }
     }
 
@@ -731,8 +772,16 @@ extension View {
         let shape = Capsule()
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
+                .overlay(shape.stroke(T.subtext1.opacity(0.14), lineWidth: 0.8))
         } else {
-            self.background(.ultraThinMaterial, in: shape)
+            self.background(
+                shape.fill(LinearGradient(
+                    colors: [T.surface0.opacity(0.76), T.base.opacity(0.68)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+            )
+            .overlay(shape.stroke(T.subtext1.opacity(0.12), lineWidth: 0.8))
         }
     }
 }
@@ -817,7 +866,7 @@ struct StatCard<Content: View>: View {
                 Text(value)
                     .font(.system(size: 28, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white)
+                    .foregroundStyle(T.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.45)
                     .frame(width: 48, alignment: .trailing)
@@ -831,7 +880,7 @@ struct StatCard<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(progress == nil ? 0.07 : 0.10))
+                    Capsule().fill(T.surface1.opacity(progress == nil ? 0.55 : 0.9))
                     if let p = progress {
                         Capsule().fill(accent).frame(width: max(3, geo.size.width * CGFloat(min(max(p, 0), 1))))
                     }
@@ -851,7 +900,7 @@ struct MiniBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.10))
+                Capsule().fill(T.surface1.opacity(0.85))
                 Capsule().fill(color).frame(width: max(3, geo.size.width * CGFloat(min(max(pct, 0), 1))))
             }
         }
@@ -888,6 +937,8 @@ struct ContentView: View {
             ConnectionSettingsView(store: store)
                 .preferredColorScheme(.dark)
         }
+        .tint(T.blue)
+        .foregroundStyle(T.text)
     }
 
     @ViewBuilder
@@ -929,7 +980,7 @@ struct ContentView: View {
             VStack(spacing: 7) {
                 ForEach(0..<3, id: \.self) { i in
                     Circle()
-                        .fill(page == i ? Color.white.opacity(0.92) : Color.white.opacity(0.26))
+                        .fill(page == i ? T.text : T.overlay1)
                         .frame(width: page == i ? 6 : 4, height: page == i ? 6 : 4)
                         .animation(.easeOut(duration: 0.22), value: page)
                 }
@@ -989,7 +1040,7 @@ struct DebugRender: View {
     @State private var shot = false
 
     var body: some View {
-        Color.black.ignoresSafeArea()
+        T.crust.ignoresSafeArea()
             .onAppear { store.start() }
             .task {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -1025,7 +1076,7 @@ struct Backdrop: View {
     var art: UIImage?
     var body: some View {
         ZStack {
-            T.bg
+            T.crust
             if let a = art {
                 Color.clear
                     .overlay(
@@ -1036,12 +1087,14 @@ struct Backdrop: View {
                     )
                     .clipped()
                     .opacity(0.32)
-                    .overlay(Color.black.opacity(0.32))
+                    .overlay(T.crust.opacity(0.52))
             }
-            RadialGradient(colors: [T.violet.opacity(0.16), .clear],
+            RadialGradient(colors: [T.blue.opacity(0.18), .clear],
                            center: .topTrailing, startRadius: 20, endRadius: 620)
-            RadialGradient(colors: [T.cyan.opacity(0.10), .clear],
+            RadialGradient(colors: [T.mauve.opacity(0.14), .clear],
                            center: .bottomLeading, startRadius: 20, endRadius: 560)
+            RadialGradient(colors: [T.pink.opacity(0.06), .clear],
+                           center: .bottomTrailing, startRadius: 20, endRadius: 520)
         }
         .ignoresSafeArea()
     }
@@ -1114,7 +1167,7 @@ struct DashboardPage: View {
                 Text(c.0)
                     .font(.system(size: compact ? 64 : 78, weight: .light, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white)
+                    .foregroundStyle(T.text)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
                 Text(c.1)
@@ -1135,7 +1188,7 @@ struct DashboardPage: View {
             if let r = store.stats?.resign, let d = r.daysLeft, d <= 2 {
                 Text(d <= 0 ? "描述文件已过期，App 打不开了" : "描述文件还剩 \(d) 天 · 双击 一键重签.command 后按 ⌘R")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(d <= 0 ? T.pink : T.amber)
+                    .foregroundStyle(d <= 0 ? T.red : T.yellow)
                     .padding(.top, 2)
             }
 
@@ -1153,14 +1206,14 @@ struct DashboardPage: View {
                 if let a = store.artwork {
                     Image(uiImage: a).resizable().scaledToFill()
                 } else {
-                    RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.10))
+                    RoundedRectangle(cornerRadius: 8).fill(T.surface0.opacity(0.75))
                 }
             }
             .frame(width: 38, height: 38)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(m.title ?? "—").font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                Text(m.title ?? "—").font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text).lineLimit(1)
                 Text(m.artist ?? "").font(.system(size: 11)).foregroundStyle(T.dim).lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -1169,6 +1222,7 @@ struct DashboardPage: View {
             } label: {
                 Image(systemName: (m.playing ?? false) ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(T.text)
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
@@ -1187,18 +1241,18 @@ struct DashboardPage: View {
         let batt = store.stats?.battery
         switch i {
         case 0:
-            return AnyView(StatCard(title: "CPU", value: String(format: "%.0f", cpu), unit: "%", accent: T.cyan, progress: cpu / 100) {
-                Sparkline(values: store.stats?.cpuHist ?? [], color: T.cyan)
+            return AnyView(StatCard(title: "CPU", value: String(format: "%.0f", cpu), unit: "%", accent: T.blue, progress: cpu / 100) {
+                Sparkline(values: store.stats?.cpuHist ?? [], color: T.blue)
             })
         case 1:
-            return AnyView(StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.violet, progress: memPct / 100) {
+            return AnyView(StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.mauve, progress: memPct / 100) {
                 Text(String(format: "%.1f / %.0f GB",
                             (store.stats?.mem?.used ?? 0) / 1_073_741_824,
                             (store.stats?.mem?.total ?? 0) / 1_073_741_824))
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             })
         case 2:
-            return AnyView(StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.amber, progress: diskPct / 100) {
+            return AnyView(StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.peach, progress: diskPct / 100) {
                 Text(String(format: "已用 %.0f · 剩 %.1f GB",
                             (store.stats?.disk?.used ?? 0) / 1_000_000_000,
                             (store.stats?.disk?.avail ?? 0) / 1_000_000_000))
@@ -1206,10 +1260,10 @@ struct DashboardPage: View {
             })
         case 3:
             let rp = rateParts(rx + tx)
-            return AnyView(StatCard(title: "网络", value: rp.0, unit: rp.1, accent: T.mint, progress: nil) {
+            return AnyView(StatCard(title: "网络", value: rp.0, unit: rp.1, accent: T.green, progress: nil) {
                 VStack(alignment: .leading, spacing: 0) {
                     Spacer(minLength: 0)
-                    Sparkline(values: store.stats?.netHist ?? [], color: T.mint, logScale: true)
+                    Sparkline(values: store.stats?.netHist ?? [], color: T.green, logScale: true)
                         .frame(height: 14)
                     Spacer(minLength: 0)
                 }
@@ -1220,7 +1274,7 @@ struct DashboardPage: View {
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             })
         default:
-            return AnyView(StatCard(title: "芯片", value: shortChip, unit: "", accent: T.cyan, progress: nil) {
+            return AnyView(StatCard(title: "芯片", value: shortChip, unit: "", accent: T.sky, progress: nil) {
                 Text("macOS \(store.stats?.osver ?? "—") · \(Int(((store.stats?.mem?.total ?? 0) / 1_073_741_824).rounded())) GB")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             })
@@ -1267,11 +1321,11 @@ struct LinkChip: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(on ? T.mint : T.pink).frame(width: 6, height: 6)
-                .shadow(color: (on ? T.mint : T.pink).opacity(0.8), radius: 4)
+            Circle().fill(on ? T.green : T.red).frame(width: 6, height: 6)
+                .shadow(color: (on ? T.green : T.red).opacity(0.8), radius: 4)
             Text(store.linkLabel)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(T.text)
         }
         .padding(.horizontal, 12)
         // 与右侧 32×32 的 SettingsButton 保持等高，顶部栏两个控件才能中心对齐。
@@ -1292,7 +1346,7 @@ struct SettingsButton: View {
         } label: {
             Image(systemName: "gearshape.fill")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(T.text)
                 .frame(width: 32, height: 32)
                 .glassPill()
         }
@@ -1315,7 +1369,7 @@ struct ConnectionSettingsView: View {
 
     var body: some View {
         ZStack {
-            T.bg.ignoresSafeArea()
+            T.crust.ignoresSafeArea()
             GeometryReader { geo in
                 let landscape = geo.size.width > geo.size.height
                 ScrollView {
@@ -1354,6 +1408,7 @@ struct ConnectionSettingsView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
+        .foregroundStyle(T.text)
         .onAppear {
             if !loaded {
                 draftMode = store.connMode
@@ -1371,6 +1426,7 @@ struct ConnectionSettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("连接设置")
                     .font(.system(size: landscape ? 21 : 24, weight: .semibold))
+                    .foregroundStyle(T.text)
                 Text("选择手机和 Mac 之间的数据通道")
                     .font(.system(size: 12))
                     .foregroundStyle(T.dim)
@@ -1378,7 +1434,7 @@ struct ConnectionSettingsView: View {
             Spacer(minLength: 8)
             Button("完成") { dismiss() }
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(T.cyan)
+                .foregroundStyle(T.blue)
                 .buttonStyle(.plain)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .glassPill()
@@ -1390,11 +1446,12 @@ struct ConnectionSettingsView: View {
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Circle().fill(store.connected ? T.mint : T.pink)
+                Circle().fill(store.connected ? T.green : T.red)
                     .frame(width: 8, height: 8)
-                    .shadow(color: (store.connected ? T.mint : T.pink).opacity(0.8), radius: 4)
+                    .shadow(color: (store.connected ? T.green : T.red).opacity(0.8), radius: 4)
                 Text("当前：\(store.connMode.title) · \(store.connected ? "在线" : "未连接")")
                     .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(T.text)
                 Spacer(minLength: 4)
             }
             Text(store.connMode == .lan
@@ -1428,20 +1485,20 @@ struct ConnectionSettingsView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.numbersAndPunctuation)
                         .font(.system(size: 16, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(T.text)
                         .padding(.horizontal, 12).padding(.vertical, 11)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+                        .background(T.surface0.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(T.surface1, lineWidth: 0.8))
 
                     Text("访问令牌（可选）").font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.dim)
                     TextField("Mac 设置了 PANEL_TOKEN 时填写", text: $draftToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(size: 15, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(T.text)
                         .padding(.horizontal, 12).padding(.vertical, 11)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+                        .background(T.surface0.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(T.surface1, lineWidth: 0.8))
 
                     if let lan = store.stats?.lanIp, !lan.isEmpty {
                         HStack(spacing: 8) {
@@ -1451,7 +1508,7 @@ struct ConnectionSettingsView: View {
                             Spacer(minLength: 6)
                             Button("填入") { draftIP = lan }
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(T.cyan)
+                                .foregroundStyle(T.blue)
                                 .buttonStyle(.plain)
                         }
                     }
@@ -1477,7 +1534,7 @@ struct ConnectionSettingsView: View {
     private var errorLabel: some View {
         Text(errorText)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(T.pink)
+            .foregroundStyle(T.red)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1492,11 +1549,11 @@ struct ConnectionSettingsView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
             .background(
-                LinearGradient(colors: [Color(red: 0.36, green: 0.78, blue: 1.0), Color(red: 0.62, green: 0.52, blue: 1.0)],
+                LinearGradient(colors: [T.blue, T.mauve],
                                startPoint: .topLeading, endPoint: .bottomTrailing),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.10))
+            .foregroundStyle(T.crust)
         }
         .buttonStyle(.plain)
     }
@@ -1522,7 +1579,7 @@ struct ConnectionSettingsView: View {
             Spacer(minLength: 8)
             Text(value)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.88))
+                .foregroundStyle(T.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -1661,7 +1718,7 @@ struct PlayerPage: View {
                 if hint != 0 {
                     Text(hint > 0 ? "下一首 →" : (willRestartCurrent ? "↺ 重播当前" : "← 上一首"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(T.text)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .glassPill()
@@ -1761,13 +1818,13 @@ struct PlayerPage: View {
             if let a = shownArt {
                 Image(uiImage: a).resizable().scaledToFill()
             } else {
-                RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.08))
+                RoundedRectangle(cornerRadius: 24).fill(T.surface0.opacity(0.7))
                     .overlay(Image(systemName: "music.note").font(.system(size: 40)).foregroundStyle(T.faint))
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(T.surface1, lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
     }
 
@@ -1776,7 +1833,7 @@ struct PlayerPage: View {
             Text(shownTitle)
                 .font(.system(size: 22, weight: .semibold))
                 .lineLimit(2)
-                .foregroundStyle(.white)
+                .foregroundStyle(T.text)
             Text(shownArtist)
                 .font(.system(size: 13))
                 .foregroundStyle(T.dim)
@@ -1840,7 +1897,7 @@ struct PlayerPage: View {
             ForEach(Array(lyrics.prefix(3).enumerated()), id: \.offset) { i, line in
                 Text(line)
                     .font(.system(size: i == 0 ? 13 : 12, weight: i == 0 ? .medium : .regular))
-                    .foregroundStyle(i == 0 ? Color.white.opacity(0.92) : T.faint)
+                    .foregroundStyle(i == 0 ? T.text : T.faint)
                     .lineLimit(1)
             }
         }
@@ -1852,9 +1909,9 @@ struct PlayerPage: View {
         return VStack(spacing: 4) {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(T.surface1.opacity(0.9))
                     Capsule()
-                        .fill(LinearGradient(colors: [T.cyan, T.violet], startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: [T.blue, T.mauve], startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(4, geo.size.width * CGFloat(pos / dur)))
                 }
             }
@@ -1886,7 +1943,7 @@ struct PlayerPage: View {
             }
             .buttonStyle(.plain)
             .glassPill()
-            .overlay(Circle().stroke(T.cyan.opacity(0.45), lineWidth: 1))
+            .overlay(Circle().stroke(T.blue.opacity(0.5), lineWidth: 1))
 
             Button { skip(1) } label: {
                 Image(systemName: "forward.fill").font(.system(size: 17))
@@ -1894,7 +1951,7 @@ struct PlayerPage: View {
             }
             .buttonStyle(.plain).glassPill()
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(T.text)
     }
 
     private func timeText(_ s: Double) -> String {
@@ -2010,7 +2067,7 @@ struct ControlPage: View {
                         Text("编辑").font(.system(size: 11, weight: .medium))
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
                     }
-                    .foregroundStyle(Color.white.opacity(0.75))
+                    .foregroundStyle(T.text)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .glassPill()
                 }
@@ -2049,7 +2106,7 @@ struct ControlPage: View {
             VStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    .foregroundStyle(Color.white.opacity(0.22))
+                    .foregroundStyle(T.overlay1)
                     .frame(width: landscape ? 48 : 52, height: landscape ? 48 : 52)
                     .overlay(Image(systemName: "plus")
                         .font(.system(size: 13, weight: .semibold))
@@ -2070,7 +2127,7 @@ struct ControlPage: View {
                     if let img = store.icons[app.bid] {
                         Image(uiImage: img).resizable().scaledToFit()
                     } else {
-                        RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.10))
+                        RoundedRectangle(cornerRadius: 10).fill(T.surface0.opacity(0.75))
                             .overlay(Image(systemName: "app.dashed").font(.system(size: 12)).foregroundStyle(T.faint))
                     }
                 }
@@ -2079,7 +2136,7 @@ struct ControlPage: View {
 
                 Text(app.name)
                     .font(.system(size: landscape ? 8.5 : 9.5))
-                    .foregroundStyle(.white.opacity(0.82))
+                    .foregroundStyle(T.text.opacity(0.9))
                     .multilineTextAlignment(.center)
                     .lineLimit(landscape ? 2 : 1)
                     .frame(height: landscape ? 22 : 12, alignment: .top)
@@ -2104,7 +2161,7 @@ struct ControlPage: View {
                     LinkChip(store: store)
                     SettingsButton(store: store)
                 }
-                Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold))
+                Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold)).foregroundStyle(T.text)
                 Text("音量 · 亮度 · 静音").font(.system(size: 12)).foregroundStyle(T.dim)
             }
             Spacer()
@@ -2112,6 +2169,7 @@ struct ControlPage: View {
                 Text(Date(), format: .dateTime.hour().minute())
                     .font(.system(size: landscape ? 34 : 40, weight: .light, design: .rounded))
                     .monospacedDigit()
+                    .foregroundStyle(T.text)
                 Text(Date(), format: .dateTime.month().day().weekday(.wide))
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             }
@@ -2128,6 +2186,7 @@ struct ControlPage: View {
                 Text(muted ? "开" : "关")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .foregroundStyle(T.text)
             }
             // 用自定义 Binding：只有用户拨动开关才下发命令；
             // sync() 从 Mac 同步状态时只改本地 muted，不会把旧值回传给 Mac。
@@ -2139,7 +2198,7 @@ struct ControlPage: View {
                 }
             ))
                 .labelsHidden()
-                .tint(T.cyan)
+                .tint(T.blue)
         }
         .padding(16)
         .glassPanel(20)
@@ -2160,12 +2219,13 @@ struct ControlPage: View {
                 Text("\(Int(value.wrappedValue))%")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .foregroundStyle(T.text)
             }
             Slider(value: value, in: 0...100, step: 1) { editing in
                 dragging = editing
                 if !editing { onCommit(value.wrappedValue) }
             }
-            .tint(T.cyan)
+            .tint(T.blue)
         }
         .padding(16)
         .glassPanel(20)
@@ -2173,10 +2233,10 @@ struct ControlPage: View {
 
     private func miniStats(fill: Bool = false) -> some View {
         VStack(spacing: 8) {
-            miniRow("CPU", "\(Int(store.stats?.cpu ?? 0))%", (store.stats?.cpu ?? 0) / 100, T.cyan)
-            miniRow("内存", "\(Int(store.stats?.mem?.pct ?? 0))%", (store.stats?.mem?.pct ?? 0) / 100, T.violet)
+            miniRow("CPU", "\(Int(store.stats?.cpu ?? 0))%", (store.stats?.cpu ?? 0) / 100, T.blue)
+            miniRow("内存", "\(Int(store.stats?.mem?.pct ?? 0))%", (store.stats?.mem?.pct ?? 0) / 100, T.mauve)
             miniRow("网络", "\(Int(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 1024)) KB/s",
-                    min(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 5_000_000, 1), T.mint)
+                    min(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 5_000_000, 1), T.green)
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
@@ -2187,7 +2247,7 @@ struct ControlPage: View {
         HStack(spacing: 8) {
             Text(label).font(.system(size: 11.5)).foregroundStyle(T.dim).frame(width: 34, alignment: .leading)
             MiniBar(pct: pct, color: color)
-            Text(value).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(.white).frame(width: 62, alignment: .trailing)
+            Text(value).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(T.text).frame(width: 62, alignment: .trailing)
         }
     }
 }
@@ -2208,7 +2268,7 @@ struct AppsPage: View {
                             LinkChip(store: store)
                             SettingsButton(store: store)
                         }
-                        Text("应用").font(.system(size: 26, weight: .semibold))
+                        Text("应用").font(.system(size: 26, weight: .semibold)).foregroundStyle(T.text)
                         Text("点按启动").font(.system(size: 12)).foregroundStyle(T.dim)
                     }
                     Spacer()
@@ -2228,7 +2288,7 @@ struct AppsPage: View {
                                         if let img = store.icons[app.bid] {
                                             Image(uiImage: img).resizable().scaledToFit()
                                         } else {
-                                            RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.10))
+                                            RoundedRectangle(cornerRadius: 12).fill(T.surface0.opacity(0.75))
                                                 .overlay(Image(systemName: "app.dashed").foregroundStyle(T.faint))
                                         }
                                     }
@@ -2237,7 +2297,7 @@ struct AppsPage: View {
 
                                     Text(app.name)
                                         .font(.system(size: 10))
-                                        .foregroundStyle(.white.opacity(0.85))
+                                        .foregroundStyle(T.text.opacity(0.9))
                                         .lineLimit(1)
                                 }
                                 .frame(width: landscape ? 74 : 80, alignment: .top)
@@ -2288,7 +2348,7 @@ struct QuickAppPicker: View {
                                             if let img = store.icons[app.bid] {
                                                 Image(uiImage: img).resizable().scaledToFit()
                                             } else {
-                                                RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.10))
+                                                RoundedRectangle(cornerRadius: 12).fill(T.surface0.opacity(0.75))
                                                     .overlay(Image(systemName: "app.dashed").foregroundStyle(T.faint))
                                             }
                                         }
@@ -2298,19 +2358,19 @@ struct QuickAppPicker: View {
                                         if let idx = on {
                                             Text("\(idx + 1)")
                                                 .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(.black)
+                                                .foregroundStyle(T.crust)
                                                 .frame(width: 17, height: 17)
-                                                .background(Circle().fill(T.cyan))
+                                                .background(Circle().fill(T.blue))
                                                 .offset(x: 4, y: -4)
                                         } else if picked.count >= maxCount {
                                             RoundedRectangle(cornerRadius: 12)
-                                                .fill(Color.black.opacity(0.45))
+                                                .fill(T.crust.opacity(0.6))
                                                 .frame(width: 50, height: 50)
                                         }
                                     }
                                     Text(app.name)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.white.opacity(0.8))
+                                        .foregroundStyle(T.subtext1)
                                         .lineLimit(1)
                                 }
                             }
@@ -2329,7 +2389,7 @@ struct QuickAppPicker: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 2)
                         .padding(.bottom, 8)
-                        .background(Color(red: 9/255, green: 10/255, blue: 15/255).opacity(0.92))
+                        .background(T.mantle.opacity(0.96))
                 }
                 .onAppear {
                     picked = selected
@@ -2338,9 +2398,11 @@ struct QuickAppPicker: View {
                     }
                 }
             }
-            .background(Color(red: 9/255, green: 10/255, blue: 15/255).ignoresSafeArea())
+            .background(T.crust.ignoresSafeArea())
             .navigationTitle("常用应用")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(T.mantle, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -2351,9 +2413,10 @@ struct QuickAppPicker: View {
                         onDone(picked)
                         dismiss()
                     }
-                    .foregroundStyle(T.cyan)
+                    .foregroundStyle(T.blue)
                 }
             }
+            .foregroundStyle(T.text)
         }
     }
 
