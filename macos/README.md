@@ -76,7 +76,7 @@ AXIOM 桌搭监控台.app/
 - 打开开关时自动生成 16 位十六进制访问令牌并保存（UserDefaults），菜单里显示“复制访问令牌”和手机要填的 Mac 地址（如 `192.168.1.10:8787`）。
 - **App 自管服务**（或尚未启动服务时）：立即按新环境变量（`PANEL_BIND=0.0.0.0`、`PANEL_TOKEN=<令牌>`）重启/启动服务，无需手动操作。
 - **LaunchAgent 管理的服务**（含旧 `.pkg` 或手工创建的 plist）：本 App 不会改写现有启动项，只在菜单提示需要在 plist 的 `EnvironmentVariables` 里加入 `PANEL_BIND=0.0.0.0` 与 `PANEL_TOKEN=<令牌>`，然后执行 `launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server`。
-- 开启后，在同一 Wi-Fi 下给 iPhone App 的「连接设置」填 Mac IP（端口固定 8787）和上面的令牌，并把连接方式切到“同一网络”。令牌同时保护 API 和 `/cmd`；`/healthz` 仍无需令牌用于状态探测。
+- 开启后，在同一 Wi-Fi 下给 iPhone App 的「设置」填 Mac IP（端口固定 8787）和上面的令牌，并把连接方式切到“同一网络”。令牌同时保护 API 和 `/cmd`；`/healthz` 仍无需令牌用于状态探测。
 
 ### 关于区与退出
 
