@@ -22,4 +22,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         application.isIdleTimerDisabled = true
         return true
     }
+
+    /// 手机端只使用横屏，不接受竖屏。
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        .landscape
+    }
 }
