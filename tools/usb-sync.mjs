@@ -17,7 +17,9 @@ import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { listDevices, connectStream } from './usbmux.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -317,6 +319,280 @@ export function startSync(opts = {}) {
     return true;
   }
 
+  // ---------- 低延迟 USB TCP 直连（usbmuxd → App 内 127.0.0.1:8788） ----------
+  const BRIDGE_PORT = Math.max(1, Number(opts.bridgePort || process.env.BRIDGE_PORT || 8788));
+  const BRIDGE_POLL_MS = 5;
+  const BRIDGE_DEBUG = process.env.BRIDGE_DEBUG === '1';
+  let bridge = null;
+  let bridgeTriedAt = 0;
+  let bridgeConnecting = false;
+  let bridgeUnavailableLogged = false;
+
+  function bridgeSend(b, obj) {
+    if (!b || !b.alive || b.sock.destroyed || !b.sock.writable) return false;
+    try {
+      b.sock.write(JSON.stringify(obj) + '\n');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function dropBridge(b, why) {
+    if (!b || !b.alive) return;
+    b.alive = false;
+    try { b.sock.destroy(); } catch (e) {}
+    if (bridge === b) bridge = null;
+    if (b.resolveHello) { b.resolveHello(false); b.resolveHello = null; }
+    if (b.hello && why) {
+      console.log('[' + stamp() + '] 数据线直连断开（' + why + '），回退文件桥并自动重连');
+    }
+  }
+
+  async function postPhoneCmd(obj, waitForApply = false) {
+    try {
+      const payload = waitForApply ? Object.assign({}, obj, { wait: 1 }) : obj;
+      const res = await fetch(withToken(BASE + '/cmd'), {
+        method: 'POST',
+        headers: Object.assign({ 'content-type': 'application/json' }, TOKEN ? { 'x-axiom-token': TOKEN } : {}),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) return null;
+      try { return await res.json(); } catch (e) { return { ok: true }; }
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function postPhoneDevice(dev) {
+    if (!dev || typeof dev !== 'object') return;
+    try {
+      const res = await fetch(withToken(BASE + '/api/device'), {
+        method: 'POST',
+        headers: Object.assign({ 'content-type': 'application/json' }, TOKEN ? { 'x-axiom-token': TOKEN } : {}),
+        body: JSON.stringify({
+          model: dev.model, identifier: dev.identifier, name: dev.name, os: dev.os,
+          ts: dev.ts || Math.floor(Date.now() / 1000),
+        }),
+        signal: AbortSignal.timeout(2000),
+      });
+      const label = String(dev.model || dev.identifier || '?');
+      if (res.ok && label !== lastDeviceLog) {
+        lastDeviceLog = label;
+        console.log('[' + stamp() + '] 手机型号已登记：' + label + (dev.identifier ? ' (' + dev.identifier + ')' : ''));
+      }
+    } catch (e) {}
+  }
+
+  function handleBridgeLine(b, line) {
+    let j;
+    try { j = JSON.parse(line); } catch (e) { return; }
+    if (!j || typeof j !== 'object') return;
+    b.lastRxAt = Date.now();
+    const kind = String(j.t || '');
+    if (kind === 'hello') {
+      if (!b.hello) {
+        b.hello = true;
+        bridgeUnavailableLogged = false;
+        console.log('[' + stamp() + '] 数据线直连已就绪：TCP :' + BRIDGE_PORT + '（命令 / 状态直达，跳过文件轮询）');
+      }
+      postPhoneDevice(j.device);
+      if (b.resolveHello) { b.resolveHello(true); b.resolveHello = null; }
+      return;
+    }
+    if (kind === 'pong') {
+      if (j.at) {
+        const rtt = Date.now() - Number(j.at);
+        if (b.pendingPing && Number(j.id) === b.pendingPing) b.pendingPing = 0;
+        if (!b.rttLogged) {
+          b.rttLogged = true;
+          console.log('[' + stamp() + '] 数据线直连往返：' + rtt + 'ms（ping / pong）');
+        }
+      }
+      return;
+    }
+    if (kind === 'ping') {
+      bridgeSend(b, { t: 'pong', id: j.id, at: j.at, phoneAt: Date.now() });
+      return;
+    }
+    if (!j.cmd && !kind) return;
+
+    // 手机发来的控制指令：按 seq 去重，经 promise 链保序送给本机 server。
+    const seq = Number(j.seq || 0);
+    if (seq && seq <= lastSeq) return;
+    if (seq) lastSeq = seq;
+    const label = kind === 'ctl' ? 'ctl:' + j.id + '=' + j.v : (j.cmd || kind || '?');
+    const rxAt = kind === 'ctl' && BRIDGE_DEBUG ? Date.now() : 0;
+    if (kind === 'ctl' && BRIDGE_DEBUG) console.log('[bridge-dbg] rx ' + label + ' seq=' + seq + ' at=' + rxAt);
+    b.cmdChain = b.cmdChain.then(async () => {
+      const tPost = Date.now();
+      const resp = await postPhoneCmd(j, kind === 'ctl');
+      if (resp) {
+        if (kind === 'ctl' && resp.rev && resp.vals) {
+          const d = { rev: resp.rev, vals: resp.vals, at: Date.now() };
+          if (resp.items) d.items = resp.items;
+          bridgeSend(b, { t: 'ctl', d });
+          if (BRIDGE_DEBUG) console.log('[bridge-dbg] ctl sent direct afterpost=' + (Date.now() - tPost) + 'ms rxdt=' + (Date.now() - rxAt) + 'ms rev=' + resp.rev);
+          b.lastCtrlRev = resp.rev;
+          b.lastCtrlSentAt = Date.now();
+        }
+        if (kind !== 'ctl') console.log('[' + stamp() + '] 指令 ' + label + ' 已执行');
+      }
+    }).catch(() => {});
+  }
+
+  function onBridgeData(b, chunk) {
+    b.lastRxAt = Date.now();
+    b.buf += b.decoder.write(chunk);
+    if (b.buf.length > 1024 * 1024) { dropBridge(b, '手机端指令帧过大'); return; }
+    let i;
+    while ((i = b.buf.indexOf('\n')) >= 0) {
+      const line = b.buf.slice(0, i).trim();
+      b.buf = b.buf.slice(i + 1);
+      if (line) handleBridgeLine(b, line);
+    }
+  }
+
+  async function bridgeCtlPump(b) {
+    while (b.alive && bridge === b) {
+      try {
+        const ct = await getJSON(BASE + '/api/controls');
+        if (!b.alive || bridge !== b) return;
+        const now = Date.now();
+        if (ct.rev !== b.lastCtrlRev || now - b.lastCtrlSentAt >= 2000) {
+          bridgeSend(b, { t: 'ctl', d: ct });
+          b.lastCtrlRev = ct.rev;
+          b.lastCtrlSentAt = now;
+        }
+      } catch (e) {}
+      await sleep(BRIDGE_POLL_MS);
+    }
+  }
+
+  async function bridgeStep(b) {
+    if (!b || !b.alive) return false;
+    const now = Date.now();
+    // 心跳：每秒 ping，4 秒收不到 pong 判死并回退文件桥。
+    if (b.pendingPing && now - b.pingSentAt > 4000) {
+      dropBridge(b, '心跳超时');
+      return false;
+    }
+    if (!b.pendingPing && now - b.lastPingAt >= 1000) {
+      b.pingSeq++;
+      b.pendingPing = b.pingSeq;
+      b.pingSentAt = now;
+      b.lastPingAt = now;
+      bridgeSend(b, { t: 'ping', id: b.pingSeq, at: now });
+    }
+
+    if (now - b.lastStatsAt >= 800) {
+      try {
+        const stats = await getJSON(BASE + '/api/stats');
+        if (!b.alive) return false;
+        lastOkAt = Date.now();
+        const md = stats.media || null;
+        let sig = md ? [md.rev, md.playing ? 1 : 0, md.title, md.artist, md.dur, md.album, md.src].join('|') : 'none';
+        if (md && md.playing && b.lastPushed && md.title) {
+          const expect = b.lastPushed.pos + (Date.now() - b.lastPushed.at) / 1000;
+          if (Math.abs((md.pos || 0) - expect) > 3) sig += '|seek' + Math.round(md.pos || 0);
+        }
+        const slim = Object.assign({}, stats);
+        if (slim.media && typeof slim.media === 'object') {
+          slim.media = Object.assign({}, slim.media);
+          delete slim.media.art;
+          delete slim.media.lyrics;
+        }
+        bridgeSend(b, { t: 'stats', d: slim });
+        b.lastStatsAt = Date.now();
+        if (sig !== b.lastSig) {
+          try {
+            const media = await getJSON(BASE + '/api/media');
+            if (!b.alive) return false;
+            bridgeSend(b, { t: 'media', d: media });
+            b.lastSig = sig;
+            b.lastPushed = md ? { pos: md.pos || 0, at: Date.now() } : null;
+          } catch (e) {}
+        }
+      } catch (e) {}
+    }
+
+    if (now - b.lastExtrasAt >= 1000) {
+      b.lastExtrasAt = now;
+      try {
+        const pl = await getJSON(BASE + '/api/playlist');
+        if (b.alive && pl.rev !== b.lastPlRev) { bridgeSend(b, { t: 'playlist', d: pl }); b.lastPlRev = pl.rev; }
+      } catch (e) {}
+      try {
+        const ap = await getJSON(BASE + '/api/apps');
+        if (b.alive && ap.rev !== b.lastAppsRev) { bridgeSend(b, { t: 'apps', d: ap }); b.lastAppsRev = ap.rev; }
+      } catch (e) {}
+      try {
+        const ic = await getJSON(BASE + '/api/icons');
+        if (b.alive && ic.rev !== b.lastIconsRev && ic.rev > 0) { bridgeSend(b, { t: 'icons', d: ic }); b.lastIconsRev = ic.rev; }
+      } catch (e) {}
+      try {
+        const cv = await getJSON(BASE + '/api/covers');
+        if (b.alive && cv.rev !== b.lastCoversRev && cv.rev > 0) { bridgeSend(b, { t: 'covers', d: cv }); b.lastCoversRev = cv.rev; }
+      } catch (e) {}
+    }
+    return b.alive;
+  }
+
+  async function tryBridgeConnect() {
+    if (bridge && bridge.alive) return true;
+    if (bridgeConnecting || Date.now() - bridgeTriedAt < 1000) return false;
+    bridgeConnecting = true;
+    bridgeTriedAt = Date.now();
+    let sock = null;
+    try {
+      const devs = await listDevices();
+      const dev = devs.find((x) => x.conn !== 'Network' &&
+        (x.udid === UDID || (x.udid || '').startsWith(UDID) || UDID.startsWith(x.udid || '')));
+      if (!dev) return false;
+      const cs = await connectStream(dev.id, BRIDGE_PORT, 1500);
+      sock = cs.sock;
+      const b = {
+        sock, buf: '', decoder: new StringDecoder('utf8'), alive: true, hello: false,
+        lastRxAt: Date.now(), lastPingAt: 0, pingSeq: 0, pendingPing: 0, pingSentAt: 0,
+        lastCtrlRev: -1, lastCtrlSentAt: 0, lastStatsAt: 0, lastExtrasAt: 0,
+        lastSig: null, lastPushed: null,
+        lastPlRev: -1, lastAppsRev: -1, lastIconsRev: -1, lastCoversRev: -1,
+        cmdChain: Promise.resolve(), resolveHello: null, rttLogged: false,
+      };
+      bridge = b;
+      const helloPromise = new Promise((resolve) => { b.resolveHello = resolve; });
+      sock.setNoDelay(true);
+      sock.on('data', (d) => onBridgeData(b, d));
+      sock.on('error', () => dropBridge(b, 'socket error'));
+      sock.on('close', () => dropBridge(b, 'socket closed'));
+      if (cs.leftover && cs.leftover.length) onBridgeData(b, cs.leftover);
+      sock.resume();
+      const helloOk = await Promise.race([helloPromise, sleep(1500).then(() => false)]);
+      if (!helloOk) {
+        dropBridge(b, 'hello 超时');
+        return false;
+      }
+      b.hello = true;
+      lastOkAt = Date.now();
+      fails = 0;
+      offlineFails = 0;
+      hardTimeouts = 0;
+      bridgeCtlPump(b);
+      return true;
+    } catch (e) {
+      if (sock) { try { sock.destroy(); } catch (e2) {} }
+      if (bridge && !bridge.alive) bridge = null;
+      if (!bridgeUnavailableLogged) {
+        bridgeUnavailableLogged = true;
+        console.log('[' + stamp() + '] 手机端直连未就绪（' + (e && e.message || e) + '），继续使用文件桥');
+      }
+      return false;
+    } finally {
+      bridgeConnecting = false;
+    }
+  }
+
   // ---------- 终极自愈：重启旧手机 ----------
   function shQuiet(cmd, timeout) {
     try {
@@ -373,17 +649,22 @@ export function startSync(opts = {}) {
   async function loop() {
     console.log('[' + stamp() + '] 数据线同步已启动 → ' + BUNDLE + '，节奏 ' + INTERVAL + 'ms（指令优先，devicectl 超时 ' + COPY_TIMEOUT + 's / 看门狗 ' + HARD_TIMEOUT + 'ms）');
     killStrays();
-    let warmOk = false;
-    try {
-      await serial(() => pushState(30000, 25));   // 冷启动第一次 copy 常要 10 秒以上
-      console.log('[' + stamp() + '] 通道预热完成');
-      warmOk = true;
-    } catch (e) {
-      console.log('[' + stamp() + '] 预热未成功（' + e.message + '），进入常规重试');
+    const directReady = await tryBridgeConnect();
+    if (directReady) {
+      console.log('[' + stamp() + '] 数据线同步使用 TCP 直连模式（毫秒级控制）');
+    } else {
+      let warmOk = false;
+      try {
+        await serial(() => pushState(30000, 25));   // 冷启动第一次 copy 常要 10 秒以上
+        console.log('[' + stamp() + '] 通道预热完成');
+        warmOk = true;
+      } catch (e) {
+        console.log('[' + stamp() + '] 预热未成功（' + e.message + '），进入常规重试');
+      }
+      try { await serial(syncExtras); } catch (e) { /* 首次同步失败不阻塞主循环 */ }
+      // 只有通道预热成功才在启动时拉 device.json；离线时等主循环首次推送成功后再拉，避免额外阻塞
+      if (warmOk) { try { await serial(() => pullDevice(true)); } catch (e) { /* 设备信息首次拉取失败不影响主循环 */ } }
     }
-    try { await serial(syncExtras); } catch (e) { /* 首次同步失败不阻塞主循环 */ }
-    // 只有通道预热成功才在启动时拉 device.json；离线时等主循环首次推送成功后再拉，避免额外阻塞
-    if (warmOk) { try { await serial(() => pullDevice(true)); } catch (e) { /* 设备信息首次拉取失败不影响主循环 */ } }
     let lastLoopAt = Date.now();
     let lastExtraAt = 0;
     let lastPushOkAt = Date.now();
@@ -395,9 +676,18 @@ export function startSync(opts = {}) {
       lastLoopAt = t0;
       if (gapMs > 15000) {
         console.log('[' + stamp() + '] 检测到 ' + Math.round(gapMs / 1000) + ' 秒停顿（可能系统休眠过），清理残留连接');
+        if (bridge && bridge.alive) dropBridge(bridge, '系统停顿后重建');
         try { execSync("pkill -9 -f 'devicectl device copy'"); } catch (e) {}
         sweep(true);
         await sleep(2000);
+      }
+      if (bridge && bridge.alive) {
+        if (await bridgeStep(bridge)) {
+          await sleep(BRIDGE_POLL_MS);
+          continue;
+        }
+      } else if (await tryBridgeConnect()) {
+        continue;
       }
       if (Date.now() < coolUntil) { await sleep(400); continue; }
       // 手机不在线时别空转：每 2 秒试一次，只偶尔打日志

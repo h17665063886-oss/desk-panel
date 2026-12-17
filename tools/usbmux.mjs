@@ -94,27 +94,72 @@ export async function listDevices() {
   return out;
 }
 
-export async function connect(deviceId, port) {
+/**
+ * Connect to a TCP port exposed by an app on the device through usbmuxd.
+ * Returns the raw socket plus any bytes that arrived in the same chunk as the
+ * Connect result. The socket is paused when this resolves; attach `data` and
+ * call resume() to start the tunnel.
+ */
+export async function connectStream(deviceId, port, timeoutMs = 2000) {
   const sock = net.createConnection(SOCK);
   await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
-  const payload = encPlist({ MessageType: 'Connect', DeviceID: deviceId, PortNumber: port });
+  // usbmuxd's XML `PortNumber` is the 16-bit port in network byte order.
+  const portNumber = ((port & 0xff) << 8) | ((port >> 8) & 0xff);
+  const payload = encPlist({ MessageType: 'Connect', DeviceID: deviceId, PortNumber: portNumber });
   const hdr = Buffer.alloc(HDR);
   hdr.writeUInt32LE(HDR + payload.length, 0);
   hdr.writeUInt32LE(1, 4);
   hdr.writeUInt32LE(8, 8);
   hdr.writeUInt32LE(2, 12);
   sock.write(Buffer.concat([hdr, payload]));
-  const { msg, rest } = await readFrame(sock);
-  let code = 0;
-  if (msg === 1) {
-    code = rest.readUInt32LE(0);
-  } else if (msg === 8) {
-    const p = parsePlist(rest.toString('utf8'));
-    code = Number(p.Number ?? 1);
-  } else {
-    sock.destroy(); throw new Error('unexpected frame ' + msg);
-  }
-  if (code !== 0) { sock.destroy(); throw new Error('connect failed code ' + code); }
+  const leftover = await new Promise((resolve, reject) => {
+    let buf = Buffer.alloc(0);
+    let finished = false;
+    const done = (err, extra) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      sock.removeListener('data', onData);
+      sock.removeListener('error', onError);
+      sock.removeListener('close', onClose);
+      if (err) { sock.destroy(); reject(err); return; }
+      sock.pause();
+      resolve(extra || Buffer.alloc(0));
+    };
+    const onData = (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (buf.length < HDR) return;
+      const len = buf.readUInt32LE(0);
+      if (len < HDR) return done(new Error('bad usbmux frame length ' + len));
+      if (buf.length < len) return;
+      const msg = buf.readUInt32LE(8);
+      const rest = buf.subarray(HDR, len);
+      let code = 0;
+      if (msg === 1) {
+        if (rest.length < 4) return done(new Error('bad usbmux result frame'));
+        code = rest.readUInt32LE(0);
+      } else if (msg === 8) {
+        const p = parsePlist(rest.toString('utf8'));
+        code = Number(p.Number ?? 1);
+      } else {
+        return done(new Error('unexpected frame ' + msg));
+      }
+      if (code !== 0) return done(new Error('connect failed code ' + code));
+      done(null, Buffer.from(buf.subarray(len)));
+    };
+    const onError = (e) => done(new Error(e.message || 'socket error'));
+    const onClose = () => done(new Error('socket closed during connect'));
+    const timer = setTimeout(() => done(new Error('connect timeout')), timeoutMs);
+    sock.on('data', onData);
+    sock.on('error', onError);
+    sock.on('close', onClose);
+  });
+  return { sock, leftover };
+}
+
+export async function connect(deviceId, port) {
+  const { sock } = await connectStream(deviceId, port);
+  sock.resume();
   return sock;
 }
 

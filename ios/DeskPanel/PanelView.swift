@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 import Darwin
+import Network
 
 // MARK: - 数据模型
 
@@ -164,6 +165,9 @@ struct CoversFile: Decodable {
     var covers: [String: String]? = nil
 }
 
+private struct BridgeHead: Decodable { var t: String? }
+private struct BridgeFrame<T: Decodable>: Decodable { var t: String?; var d: T? }
+
 // MARK: - 连接方式 / 本机型号
 
 enum ConnMode: String {
@@ -311,6 +315,12 @@ final class PanelStore: ObservableObject {
     private var deviceCache: DeviceSnapshot?
     private var deviceCacheAt: TimeInterval = 0
 
+    // USB 常驻 TCP 桥：Mac usb-sync 通过 usbmuxd 连到 App 内 127.0.0.1:8788
+    private var bridge: USBCommandServer?
+    private var bridgeConnected = false
+    private var bridgeLastFrameAt: Double = 0
+    private let bridgePort: UInt16 = 8788
+
     private let modeKey = "connMode"
     private let ipKey = "lanIP"
     private let tokenKey = "lanToken"
@@ -349,6 +359,7 @@ final class PanelStore: ObservableObject {
         lanGen += 1
         lanFails = 0
         if connMode == .usb {
+            startUSBBridge()
             let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.tick() }
             }
@@ -357,6 +368,7 @@ final class PanelStore: ObservableObject {
             writeDeviceIfNeeded(force: true)
             tick()
         } else {
+            stopUSBBridge()
             startLanLoop()
         }
     }
@@ -377,6 +389,8 @@ final class PanelStore: ObservableObject {
         lanAppsRev = -1
         lanIconsRev = -1
         lanPlaylistRev = -1
+        bridgeConnected = false
+        bridgeLastFrameAt = 0
         lastDevicePostAt = 0
         startChannel()
     }
@@ -389,9 +403,108 @@ final class PanelStore: ObservableObject {
 
     // MARK: USB（文件）通道 —— 保持原有逻辑
 
+    // MARK: USB（TCP 桥）通道
+
+    private var bridgeUsable: Bool {
+        bridgeConnected && (Date().timeIntervalSince1970 * 1000 - bridgeLastFrameAt) < 5000
+    }
+
+    private func startUSBBridge() {
+        if bridge == nil {
+            let b = USBCommandServer(port: bridgePort)
+            b.onConnect = { [weak self] in self?.bridgeDidConnect() }
+            b.onDisconnect = { [weak self] in self?.bridgeDidDisconnect() }
+            b.onFrame = { [weak self] data in self?.handleBridgeFrame(data) }
+            bridge = b
+        }
+        bridge?.start()
+    }
+
+    private func stopUSBBridge() {
+        bridge?.stop()
+        bridgeConnected = false
+        bridgeLastFrameAt = 0
+    }
+
+    private func bridgeDidConnect() {
+        bridgeConnected = true
+        bridgeLastFrameAt = Date().timeIntervalSince1970 * 1000
+        let snap = deviceSnapshot()
+        let hello: [String: Any] = [
+            "t": "hello", "v": 1,
+            "at": Int(Date().timeIntervalSince1970 * 1000),
+            "device": snap.payload(),
+        ]
+        if bridge?.sendJSON(hello) != true { bridgeConnected = false }
+    }
+
+    private func bridgeDidDisconnect() {
+        bridgeConnected = false
+        bridgeLastFrameAt = 0
+        DispatchQueue.main.async { [weak self] in self?.tick() }
+    }
+
+    private func handleBridgeFrame(_ data: Data) {
+        guard connMode == .usb else { return }
+        bridgeConnected = true
+        bridgeLastFrameAt = Date().timeIntervalSince1970 * 1000
+        connected = true
+        guard let head = try? JSONDecoder().decode(BridgeHead.self, from: data), let t = head.t else { return }
+        let dec = JSONDecoder()
+        switch t {
+        case "stats":
+            if let f = try? dec.decode(BridgeFrame<Stats>.self, from: data), let s = f.d {
+                stats = s
+                if let m = s.media { applyMedia(m) }
+                if let c = s.ctl, (c.rev ?? 0) >= (controls?.rev ?? -1) { controls = c }
+                if let a = s.media?.art, !a.isEmpty, a != lastMediaArt {
+                    lastMediaArt = a
+                    artwork = Self.decodeImage(a)
+                }
+            }
+        case "ctl":
+            if let f = try? dec.decode(BridgeFrame<CtlInfo>.self, from: data), let c = f.d,
+               (c.rev ?? 0) >= (controls?.rev ?? -1) {
+                controls = c
+            }
+        case "media":
+            if let f = try? dec.decode(BridgeFrame<MediaInfo>.self, from: data), let m = f.d { applyMedia(m) }
+        case "playlist":
+            if let f = try? dec.decode(BridgeFrame<Playlist>.self, from: data), let p = f.d { playlist = p }
+        case "apps":
+            if let f = try? dec.decode(BridgeFrame<AppsFile>.self, from: data), let a = f.d?.apps { apps = a }
+        case "icons":
+            if let f = try? dec.decode(BridgeFrame<IconsFile>.self, from: data), let map = f.d?.icons {
+                var out: [String: UIImage] = [:]
+                for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
+                icons = out
+            }
+        case "covers":
+            if let f = try? dec.decode(BridgeFrame<CoversFile>.self, from: data), let map = f.d?.covers {
+                var next: [String: UIImage] = [:]
+                for (pid, uri) in map {
+                    if let old = covers[pid] { next[pid] = old }
+                    else if let img = Self.decodeImage(uri) { next[pid] = img }
+                }
+                covers = next
+            }
+        case "ping":
+            guard var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            obj["t"] = "pong"
+            obj["phoneAt"] = Int(Date().timeIntervalSince1970 * 1000)
+            _ = bridge?.sendJSON(obj)
+        default:
+            break
+        }
+    }
+
     private func tick() {
         guard connMode == .usb else { return }
         writeDeviceIfNeeded()
+        if bridgeUsable {
+            connected = true
+            return
+        }
 
         if let s: Stats = read("state.json", as: Stats.self), usbStateIsFresh(s) {
             stats = s
@@ -663,6 +776,7 @@ final class PanelStore: ObservableObject {
         payload["seq"] = lastSeq
         switch connMode {
         case .usb:
+            if bridgeUsable, bridge?.sendJSON(payload) == true { return }
             writeCmdFile(payload)
         case .lan:
             postLanCmd(payload)
@@ -1154,9 +1268,12 @@ struct ContentView: View {
     // 配色变化时由 ThemeManager 驱动刷新；页面状态（pageID 等）保持不动。
     @ObservedObject private var theme = ThemeManager.shared
     @State private var pageID: Int? = 0
+    @State private var settledPage: Int = 0
     @State private var dotsOnRight = true
 
-    private var page: Int { pageID ?? 0 }
+    // scrollPosition 在滚动途中会短暂变为 nil，保留上一次落定的页码，
+    // 指示点才能从旧页平滑过渡到新页，而不是先跳回第一页。
+    private var page: Int { pageID ?? settledPage }
 
     /// 指示点整体贴边；横屏时摄像头（刘海）在哪一侧，就把点挪到另一侧。
     private func refreshDotSide() {
@@ -1207,7 +1324,6 @@ struct ContentView: View {
                                 // 内层 id 随配色版本重建页面，外层 id 仍作为分页定位锚点。
                                 .id(theme.revision)
                                 .frame(width: w, height: h)
-                                .id(i)
                                 // 原生交互式垂直分页过渡：跟手滑动、松手按速度吸附；
                                 // 手指途中抬起或反向时由系统弹簧回弹，效果对齐 iPhone 控制中心页面切换。
                                 .scrollTransition(.interactive, axis: .vertical) { content, phase in
@@ -1217,6 +1333,9 @@ struct ContentView: View {
                                         .opacity(1 - 0.45 * amount)
                                         .blur(radius: 2.0 * amount)
                                 }
+                                // id 必须放在 scrollTransition 外层，scrollPosition 才能可靠地
+                                // 把当前页码写回 pageID（否则指示点不会跟随翻页更新）。
+                                .id(i)
                         }
                     }
                     .scrollTargetLayout()
@@ -1235,7 +1354,7 @@ struct ContentView: View {
                     Circle()
                         .fill(page == i ? T.text : T.overlay1)
                         .frame(width: page == i ? 6 : 4, height: page == i ? 6 : 4)
-                        .animation(.easeOut(duration: 0.22), value: page)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.72), value: page)
                 }
             }
             .padding(.vertical, 9)
@@ -1255,11 +1374,18 @@ struct ContentView: View {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             refreshDotSide()
             for a in ProcessInfo.processInfo.arguments where a.hasPrefix("--page=") {
-                if let v = Int(a.dropFirst(7)) { pageID = min(2, max(0, v)) }
+                if let v = Int(a.dropFirst(7)) {
+                    let target = min(2, max(0, v))
+                    pageID = target
+                    settledPage = target
+                }
             }
             if ProcessInfo.processInfo.arguments.contains("--settings") {
                 store.showConnSheet = true
             }
+        }
+        .onChange(of: pageID) { value in
+            if let value = value { settledPage = value }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { refreshDotSide() }
@@ -1990,8 +2116,7 @@ struct ConnectionSettingsView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
             .background(
-                LinearGradient(colors: [T.blue, T.mauve],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                T.blue,
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .foregroundStyle(T.crust)
@@ -2884,5 +3009,156 @@ extension View {
             .padding(.trailing, pad + UI.insets.right)
             .padding(.top, pad + UI.insets.top)
             .padding(.bottom, pad)
+    }
+}
+
+/// Mac 端 usb-sync 经 usbmuxd 连到 App 内 127.0.0.1:8788 的长连接。
+/// 行协议：每行一个 JSON。命令走这条连接回传，省掉 devicectl 与落盘轮询。
+final class USBCommandServer {
+    private let port: UInt16
+    private var listener: NWListener?
+    private var connection: NWConnection?
+    private var ready = false
+    private var stopped = true
+    private var retryScheduled = false
+    private var buffer = Data()
+
+    var onConnect: (() -> Void)?
+    var onDisconnect: (() -> Void)?
+    var onFrame: ((Data) -> Void)?
+
+    init(port: UInt16) { self.port = port }
+
+    deinit {
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+    }
+
+    func start() {
+        stopped = false
+        if listener == nil { startListener() }
+    }
+
+    func stop() {
+        stopped = true
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        ready = false
+        buffer.removeAll(keepingCapacity: true)
+    }
+
+    @discardableResult
+    func sendJSON(_ obj: [String: Any]) -> Bool {
+        guard ready, let c = connection, JSONSerialization.isValidJSONObject(obj),
+              var data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+        data.append(0x0A)
+        c.send(content: data, completion: .contentProcessed { _ in })
+        return true
+    }
+
+    private func startListener() {
+        guard !stopped, listener == nil, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)
+        do {
+            let l = try NWListener(using: params)
+            l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard let self = self, let l = l, self.listener === l else { return }
+                switch state {
+                case .failed(_), .cancelled:
+                    self.listener = nil
+                    self.retryListener()
+                default:
+                    break
+                }
+            }
+            listener = l
+            l.start(queue: .main)
+        } catch {
+            listener = nil
+            retryListener()
+        }
+    }
+
+    private func retryListener() {
+        guard !stopped, !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self = self else { return }
+            self.retryScheduled = false
+            if !self.stopped && self.listener == nil { self.startListener() }
+        }
+    }
+
+    private func accept(_ c: NWConnection) {
+        guard !stopped else { c.cancel(); return }
+        if let old = connection {
+            old.stateUpdateHandler = nil
+            old.cancel()
+        }
+        connection = c
+        ready = false
+        buffer.removeAll(keepingCapacity: true)
+        c.stateUpdateHandler = { [weak self, weak c] state in
+            guard let self = self, let c = c, self.connection === c else { return }
+            switch state {
+            case .ready:
+                self.ready = true
+                self.buffer.removeAll(keepingCapacity: true)
+                self.onConnect?()
+                self.receive(c)
+            case .failed(_), .cancelled:
+                self.drop(c)
+            default:
+                break
+            }
+        }
+        c.start(queue: .main)
+    }
+
+    private func receive(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self, weak c] data, _, isComplete, error in
+            guard let self = self, let c = c, self.connection === c else { return }
+            if let data = data, !data.isEmpty {
+                self.buffer.append(data)
+                if self.buffer.count > 32 * 1024 * 1024 {
+                    self.drop(c)
+                    return
+                }
+                self.drain()
+            }
+            if isComplete || error != nil {
+                self.drop(c)
+                return
+            }
+            self.receive(c)
+        }
+    }
+
+    private func drain() {
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer.subdata(in: buffer.startIndex..<nl)
+            buffer.removeSubrange(buffer.startIndex...nl)
+            if !line.isEmpty { onFrame?(line) }
+        }
+    }
+
+    private func drop(_ c: NWConnection) {
+        guard connection === c else { return }
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        ready = false
+        buffer.removeAll(keepingCapacity: true)
+        onDisconnect?()
     }
 }

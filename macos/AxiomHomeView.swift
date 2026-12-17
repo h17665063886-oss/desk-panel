@@ -11,44 +11,265 @@ import Darwin
 
 // MARK: - 主题
 
-enum HomeTheme {
-    // 与 iOS 端共用的 Catppuccin Mocha 色板
-    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color {
-        Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+/// 用户可自定义的 8 个主题角色，与 iOS 端保持同一套色板结构。
+enum ThemeColorRole: String, CaseIterable, Identifiable {
+    case background, surface, text, accent, secondary, success, warning, danger
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .background: return "背景色"
+        case .surface: return "卡片色"
+        case .text: return "文字色"
+        case .accent: return "主色"
+        case .secondary: return "副色"
+        case .success: return "成功色"
+        case .warning: return "警告色"
+        case .danger: return "危险色"
+        }
     }
 
-    static let crust = rgb(17, 17, 27)       // #11111B
-    static let mantle = rgb(24, 24, 37)      // #181825
-    static let base = rgb(30, 30, 46)        // #1E1E2E
-    static let surface0 = rgb(49, 50, 68)    // #313244
-    static let surface1 = rgb(69, 71, 90)    // #45475A
-    static let surface2 = rgb(88, 91, 112)   // #585B70
-    static let overlay0 = rgb(108, 112, 134)
-    static let overlay1 = rgb(127, 132, 156)
-    static let overlay2 = rgb(147, 153, 178)
-    static let subtext0 = rgb(166, 173, 200)
-    static let subtext1 = rgb(186, 194, 222)
-    static let text = rgb(205, 214, 244)
+    var keyPath: WritableKeyPath<ThemePalette, String> {
+        switch self {
+        case .background: return \.background
+        case .surface: return \.surface
+        case .text: return \.text
+        case .accent: return \.accent
+        case .secondary: return \.secondary
+        case .success: return \.success
+        case .warning: return \.warning
+        case .danger: return \.danger
+        }
+    }
+}
 
-    static let blue = rgb(137, 180, 250)
-    static let mauve = rgb(203, 166, 247)
-    static let green = rgb(166, 227, 161)
-    static let peach = rgb(250, 179, 135)
-    static let pink = rgb(245, 194, 231)
-    static let sky = rgb(137, 220, 235)
-    static let teal = rgb(148, 226, 213)
-    static let yellow = rgb(249, 226, 175)
-    static let red = rgb(243, 139, 168)
+struct ThemePalette: Codable, Equatable {
+    var background: String
+    var surface: String
+    var text: String
+    var accent: String
+    var secondary: String
+    var success: String
+    var warning: String
+    var danger: String
+
+    static let mocha = ThemePalette(
+        background: "#11111B", surface: "#1E1E2E", text: "#CDD6F4",
+        accent: "#89B4FA", secondary: "#CBA6F7", success: "#A6E3A1",
+        warning: "#FAB387", danger: "#F38BA8"
+    )
+    static let nord = ThemePalette(
+        background: "#2E3440", surface: "#3B4252", text: "#ECEFF4",
+        accent: "#88C0D0", secondary: "#B48EAD", success: "#A3BE8C",
+        warning: "#EBCB8B", danger: "#BF616A"
+    )
+    static let rose = ThemePalette(
+        background: "#191724", surface: "#1F1D2E", text: "#E0DEF4",
+        accent: "#EBBCBA", secondary: "#C4A7E7", success: "#9CCFD8",
+        warning: "#F6C177", danger: "#EB6F92"
+    )
+    static let forest = ThemePalette(
+        background: "#2D353B", surface: "#343F44", text: "#D3C6AA",
+        accent: "#7FBBB3", secondary: "#D699B6", success: "#A7C080",
+        warning: "#DBBC7F", danger: "#E67E80"
+    )
+    static let gruvbox = ThemePalette(
+        background: "#282828", surface: "#3C3836", text: "#EBDBB2",
+        accent: "#83A598", secondary: "#D3869B", success: "#B8BB26",
+        warning: "#FABD2F", danger: "#FB4934"
+    )
+    static let tokyo = ThemePalette(
+        background: "#1A1B26", surface: "#24283B", text: "#C0CAF5",
+        accent: "#7AA2F7", secondary: "#BB9AF7", success: "#9ECE6A",
+        warning: "#E0AF68", danger: "#F7768E"
+    )
+
+    var isValid: Bool {
+        [background, surface, text, accent, secondary, success, warning, danger]
+            .allSatisfy { ThemeRGB(hex: $0) != nil }
+    }
+}
+
+struct ThemePreset: Identifiable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let palette: ThemePalette
+}
+
+struct ThemeRGB {
+    var r: Double
+    var g: Double
+    var b: Double
+
+    init(r: Double, g: Double, b: Double) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    init?(hex: String) {
+        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        r = Double((v >> 16) & 0xFF) / 255
+        g = Double((v >> 8) & 0xFF) / 255
+        b = Double(v & 0xFF) / 255
+    }
+
+    var color: Color { Color(red: r, green: g, blue: b) }
+
+    var hex: String {
+        let rr = Int((min(max(r, 0), 1) * 255).rounded())
+        let gg = Int((min(max(g, 0), 1) * 255).rounded())
+        let bb = Int((min(max(b, 0), 1) * 255).rounded())
+        return String(format: "#%02X%02X%02X", rr, gg, bb)
+    }
+
+    func mixed(with other: ThemeRGB, amount: Double) -> ThemeRGB {
+        let t = min(max(amount, 0), 1)
+        return ThemeRGB(
+            r: r + (other.r - r) * t,
+            g: g + (other.g - g) * t,
+            b: b + (other.b - b) * t
+        )
+    }
+}
+
+extension Color {
+    init(themeHex hex: String) {
+        self = ThemeRGB(hex: hex)?.color ?? .gray
+    }
+
+    /// macOS ColorPicker -> sRGB Hex。
+    static func themeHex(from color: Color) -> String? {
+        guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        return ThemeRGB(r: Double(ns.redComponent),
+                        g: Double(ns.greenComponent),
+                        b: Double(ns.blueComponent)).hex
+    }
+}
+
+/// 电脑端主题单例：与 iOS 端相同的预设和自定义色板，写入本机 UserDefaults。
+final class ThemeManager: ObservableObject {
+    static let shared = ThemeManager()
+    static let customID = "custom"
+
+    @Published private(set) var presetID: String = "mocha"
+    @Published private(set) var customPalette: ThemePalette = .mocha
+    @Published private(set) var revision: Int = 0
+
+    let presets: [ThemePreset] = [
+        ThemePreset(id: "mocha", name: "月夜", subtitle: "Catppuccin Mocha", palette: .mocha),
+        ThemePreset(id: "nord", name: "北境", subtitle: "Nord", palette: .nord),
+        ThemePreset(id: "rose", name: "绯雾", subtitle: "Rosé Pine", palette: .rose),
+        ThemePreset(id: "forest", name: "森屿", subtitle: "Everforest", palette: .forest),
+        ThemePreset(id: "gruvbox", name: "暖阳", subtitle: "Gruvbox", palette: .gruvbox),
+        ThemePreset(id: "tokyo", name: "夜航", subtitle: "Tokyo Night", palette: .tokyo)
+    ]
+
+    private let presetKey = "axiom.theme.preset"
+    private let customKey = "axiom.theme.custom"
+
+    var activePalette: ThemePalette {
+        if presetID == Self.customID { return customPalette }
+        return presets.first { $0.id == presetID }?.palette ?? .mocha
+    }
+
+    var activeName: String {
+        if presetID == Self.customID { return "自定义" }
+        return presets.first { $0.id == presetID }?.name ?? "月夜"
+    }
+
+    private init() {
+        let d = UserDefaults.standard
+        if let id = d.string(forKey: presetKey),
+           id == Self.customID || presets.contains(where: { $0.id == id }) {
+            presetID = id
+        }
+        if let data = d.data(forKey: customKey),
+           let saved = try? JSONDecoder().decode(ThemePalette.self, from: data),
+           saved.isValid {
+            customPalette = saved
+        }
+    }
+
+    func selectPreset(_ id: String) {
+        guard id == Self.customID || presets.contains(where: { $0.id == id }) else { return }
+        guard id != presetID else { return }
+        presetID = id
+        persist()
+        revision += 1
+    }
+
+    func setCustomColor(_ role: ThemeColorRole, hex: String) {
+        let normalized = hex.uppercased()
+        guard ThemeRGB(hex: normalized) != nil else { return }
+        customPalette[keyPath: role.keyPath] = normalized
+        if presetID != Self.customID { presetID = Self.customID }
+        persist()
+        revision += 1
+    }
+
+    func loadPresetIntoCustom(_ preset: ThemePreset) {
+        customPalette = preset.palette
+        presetID = Self.customID
+        persist()
+        revision += 1
+    }
+
+    private func persist() {
+        let d = UserDefaults.standard
+        d.set(presetID, forKey: presetKey)
+        if let data = try? JSONEncoder().encode(customPalette) {
+            d.set(data, forKey: customKey)
+        }
+    }
+}
+
+enum HomeTheme {
+    private static var p: ThemePalette { ThemeManager.shared.activePalette }
+
+    private static func mix(_ a: String, _ b: String, _ t: Double) -> Color {
+        guard let ca = ThemeRGB(hex: a), let cb = ThemeRGB(hex: b) else { return .gray }
+        return ca.mixed(with: cb, amount: t).color
+    }
+
+    // 基础表面：全部由主题的 8 个角色按固定规则派生。
+    static var crust: Color { Color(themeHex: p.background) }
+    static var mantle: Color { mix(p.background, p.surface, 0.54) }
+    static var base: Color { Color(themeHex: p.surface) }
+    static var surface0: Color { mix(p.surface, p.text, 0.11) }
+    static var surface1: Color { mix(p.surface, p.text, 0.23) }
+    static var surface2: Color { mix(p.surface, p.text, 0.34) }
+    static var overlay0: Color { mix(p.text, p.background, 0.52) }
+    static var overlay1: Color { mix(p.text, p.background, 0.43) }
+    static var overlay2: Color { mix(p.text, p.background, 0.31) }
+    static var subtext0: Color { mix(p.text, p.background, 0.21) }
+    static var subtext1: Color { mix(p.text, p.background, 0.10) }
+    static var text: Color { Color(themeHex: p.text) }
+
+    // 强调色
+    static var blue: Color { Color(themeHex: p.accent) }
+    static var mauve: Color { Color(themeHex: p.secondary) }
+    static var green: Color { Color(themeHex: p.success) }
+    static var peach: Color { Color(themeHex: p.warning) }
+    static var pink: Color { mix(p.danger, p.secondary, 0.55) }
+    static var sky: Color { Color(themeHex: p.accent) }
+    static var teal: Color { Color(themeHex: p.success) }
+    static var yellow: Color { Color(themeHex: p.warning) }
+    static var red: Color { Color(themeHex: p.danger) }
 
     // 语义别名
-    static let bg = crust
-    static let ink = text
-    static let sub = subtext0
-    static let faint = overlay2
-    static let cyan = blue
-    static let violet = mauve
-    static let mint = green
-    static let amber = peach
+    static var bg: Color { crust }
+    static var ink: Color { text }
+    static var sub: Color { subtext0 }
+    static var faint: Color { overlay2 }
+    static var cyan: Color { blue }
+    static var violet: Color { mauve }
+    static var mint: Color { green }
+    static var amber: Color { peach }
     static let radius: CGFloat = 24
 }
 
@@ -221,10 +442,13 @@ struct HomeBackdrop: View {
 struct AxiomHomeView: View {
     @ObservedObject var model: ServiceModel
     @StateObject private var overview = HomeOverview()
+    @ObservedObject private var theme = ThemeManager.shared
+    @State private var showThemePicker = false
 
     var body: some View {
         ZStack {
             HomeBackdrop()
+                .id(theme.revision)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
                     header
@@ -249,12 +473,19 @@ struct AxiomHomeView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
+            .id(theme.revision)
         }
         .frame(minWidth: 900, minHeight: 620)
         .background(HomeTheme.bg)
         .environment(\.locale, Locale(identifier: "zh_CN"))
         .environment(\.colorScheme, .dark)
+        .sheet(isPresented: $showThemePicker) {
+            HomeThemePicker()
+        }
         .onAppear {
+            if CommandLine.arguments.contains("--settings") {
+                showThemePicker = true
+            }
             overview.tokenProvider = { model.lanToken }
             overview.start()
         }
@@ -266,9 +497,10 @@ struct AxiomHomeView: View {
         HStack(alignment: .center, spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(LinearGradient(colors: [HomeTheme.cyan, HomeTheme.violet], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    // 主界面 Logo：纯色主题主色，随主题切换
+                    .fill(HomeTheme.blue)
                     .frame(width: 52, height: 52)
-                    .shadow(color: HomeTheme.mauve.opacity(0.38), radius: 18, x: 0, y: 8)
+                    .shadow(color: HomeTheme.blue.opacity(0.38), radius: 18, x: 0, y: 8)
                 Image(systemName: "bolt.horizontal.fill")
                     .font(.system(size: 23, weight: .bold))
                     .foregroundStyle(HomeTheme.crust.opacity(0.9))
@@ -283,6 +515,7 @@ struct AxiomHomeView: View {
             }
             Spacer(minLength: 16)
             HStack(spacing: 12) {
+                themeButton
                 statusPill
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     VStack(alignment: .trailing, spacing: 2) {
@@ -297,6 +530,28 @@ struct AxiomHomeView: View {
                 }
             }
         }
+    }
+
+    private var themeButton: some View {
+        Button {
+            showThemePicker = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "paintpalette.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(HomeTheme.blue)
+                Text(theme.activeName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(HomeTheme.ink)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(HomeTheme.surface0.opacity(0.66)))
+            .overlay(Capsule().stroke(HomeTheme.subtext1.opacity(0.18), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help("配色主题")
+        .accessibilityLabel("配色主题")
     }
 
     private var statusPill: some View {
@@ -799,6 +1054,180 @@ struct AxiomHomeView: View {
     }
 }
 
+// MARK: - 配色主题面板
+
+struct HomeThemePicker: View {
+    @ObservedObject private var theme = ThemeManager.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private let tileColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
+    private let roleColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("设置")
+                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .foregroundStyle(HomeTheme.ink)
+                    Text("配色主题 · 与 iPhone 端共用六套预设和自定义色板")
+                        .font(.system(size: 12))
+                        .foregroundStyle(HomeTheme.sub)
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(HomeTheme.ink)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(HomeTheme.surface0.opacity(0.8)))
+                    .overlay(Capsule().stroke(HomeTheme.subtext1.opacity(0.22), lineWidth: 1))
+            }
+
+            VStack(alignment: .leading, spacing: 13) {
+                HStack(spacing: 7) {
+                    Image(systemName: "paintpalette.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(HomeTheme.blue)
+                    Text("配色主题")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(HomeTheme.ink)
+                    Spacer()
+                    Text(theme.activeName)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(HomeTheme.sub)
+                }
+                LazyVGrid(columns: tileColumns, spacing: 6) {
+                    ForEach(theme.presets) { preset in
+                        presetTile(preset)
+                    }
+                    presetTile(ThemePreset(
+                        id: ThemeManager.customID,
+                        name: "自定义",
+                        subtitle: "自选 8 色",
+                        palette: theme.customPalette
+                    ))
+                }
+                Text("点选配色立即生效并自动保存；选择「自定义」可逐项指定颜色。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(HomeTheme.sub)
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(HomeTheme.surface0.opacity(0.55)))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(HomeTheme.subtext1.opacity(0.18), lineWidth: 1))
+
+            if theme.presetID == ThemeManager.customID {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 8) {
+                        Text("逐项调色")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(HomeTheme.ink)
+                        Text("修改后立即保存并生效")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(HomeTheme.sub)
+                        Spacer()
+                        Menu("载入预设") {
+                            ForEach(theme.presets) { preset in
+                                Button(preset.name) { theme.loadPresetIntoCustom(preset) }
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .font(.system(size: 11))
+                    }
+                    LazyVGrid(columns: roleColumns, spacing: 8) {
+                        ForEach(ThemeColorRole.allCases) { role in
+                            let hex = theme.customPalette[keyPath: role.keyPath]
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(role.title)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(HomeTheme.ink)
+                                    Text(hex)
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(HomeTheme.faint)
+                                }
+                                Spacer(minLength: 0)
+                                ColorPicker("", selection: binding(for: role), supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HomeTheme.surface0.opacity(0.5)))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HomeTheme.subtext1.opacity(0.14), lineWidth: 1))
+                        }
+                    }
+                }
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(HomeTheme.surface0.opacity(0.4)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(HomeTheme.subtext1.opacity(0.14), lineWidth: 1))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .frame(width: 760, height: 560)
+        .background(HomeTheme.crust)
+        .preferredColorScheme(.dark)
+    }
+
+    private func presetTile(_ preset: ThemePreset) -> some View {
+        let selected = theme.presetID == preset.id
+        return Button {
+            theme.selectPreset(preset.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(Color(themeHex: preset.palette.background))
+                        .frame(width: 20, height: 20)
+                        .overlay(Circle().stroke(HomeTheme.subtext1.opacity(0.22), lineWidth: 1))
+                    Circle()
+                        .fill(Color(themeHex: preset.palette.accent))
+                        .frame(width: 12, height: 12)
+                    Circle()
+                        .fill(Color(themeHex: preset.palette.secondary))
+                        .frame(width: 12, height: 12)
+                }
+                HStack(spacing: 4) {
+                    Text(preset.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(HomeTheme.ink)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(HomeTheme.blue)
+                    }
+                }
+                Text(preset.subtitle)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(HomeTheme.faint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(HomeTheme.surface0.opacity(selected ? 0.92 : 0.45)))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(selected ? HomeTheme.blue : HomeTheme.subtext1.opacity(0.15),
+                        lineWidth: selected ? 2 : 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(preset.name) 主题")
+    }
+
+    private func binding(for role: ThemeColorRole) -> Binding<Color> {
+        Binding(
+            get: { Color(themeHex: theme.customPalette[keyPath: role.keyPath]) },
+            set: { color in
+                if let hex = Color.themeHex(from: color) {
+                    theme.setCustomColor(role, hex: hex)
+                }
+            }
+        )
+    }
+}
+
 // MARK: - 玻璃卡片
 
 private extension View {
@@ -954,7 +1383,7 @@ struct AxiomButtonStyle: ButtonStyle {
         switch kind {
         case .primary:
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [HomeTheme.blue, HomeTheme.mauve], startPoint: .leading, endPoint: .trailing))
+                .fill(HomeTheme.blue)
                 .shadow(color: HomeTheme.blue.opacity(0.28), radius: 10, x: 0, y: 5)
         case .secondary:
             RoundedRectangle(cornerRadius: 10, style: .continuous)

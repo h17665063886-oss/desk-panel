@@ -14,10 +14,10 @@ iPhone 端是原生 SwiftUI App；Mac 端包含本地服务、数据线同步桥
 - **横屏显示**：iPhone 端固定为横屏（支持左右横屏旋转），不会进入竖屏模式。
 - **全局翻页**：数据看板、播放页与系统控制三页支持在屏幕任意位置上下滑动切换，使用分页吸附与控制中心式缩放、淡入淡出过渡。
 - **播放页**：当前曲目、封面、歌词、进度与播放控制；左右滑动切歌。
-- **系统控制**：真实调节 Mac 的音量、屏幕亮度和静音；Mac 端变化后约 2 秒内同步回手机滑杆与开关；支持 6 个常用应用快捷启动。
-- **连接方式**：默认走数据线文件通道，断开超过约 12 秒自动显示「未连接」；也可切换「同一网络」HTTP 直连。
+- **系统控制**：真实调节 Mac 的音量、屏幕亮度和静音；数据线直连时控制往返约十余毫秒（偶发几十毫秒），Mac 端变化约百毫秒内同步回手机；同一网络模式约 2 秒内同步；支持 6 个常用应用快捷启动。
+- **连接方式**：默认走数据线 TCP 直连（usbmuxd → App 内 127.0.0.1:8788），直连不可用时自动回退到 Documents JSON 文件通道；断开超过约 12 秒自动显示「未连接」；也可切换「同一网络」HTTP 直连。
 - **独立桌面 App**：启动即打开实时概览窗口，同时保留菜单栏入口；作为普通前台 App 出现在 Dock、Cmd+Tab 与前台调度（Stage Manager）中，拥有自己的舞台与焦点。
-- **配色主题**：iPhone 设置页内置 6 套深色预设（月夜 Catppuccin Mocha、北境 Nord、绯雾 Rosé Pine、森屿 Everforest、暖阳 Gruvbox、夜航 Tokyo Night），并支持自定义背景、卡片、文字、主色、副色、成功、警告、危险 8 项颜色；选择立即生效，重启后保留。Mac 端保持 Catppuccin Mocha 色板。
+- **配色主题**：iPhone 设置页与 Mac 主界面右上角的调色板入口都内置 6 套深色预设（月夜 Catppuccin Mocha、北境 Nord、绯雾 Rosé Pine、森屿 Everforest、暖阳 Gruvbox、夜航 Tokyo Night），并支持自定义背景、卡片、文字、主色、副色、成功、警告、危险 8 项颜色；选择立即生效，重启后保留。主界面 Logo 与主要操作按钮使用当前主题主色纯色，跟随主题切换。
 - **本地优先**：默认只监听 `127.0.0.1:8787`；不连接云端服务。开启同一网络访问后，除 `/healthz` 外全部接口都需要访问令牌。
 
 ## 安装包（已在仓库代码中）
@@ -106,9 +106,10 @@ launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server
 
 ### 数据线（默认）
 
-- iPhone App 每 0.5 秒读取一次容器 `Documents/` 中的 JSON。
-- Mac 服务通过 `tools/usb-sync.mjs` 同步数据，并把手机写入的 `cmd.json` 转为 Mac 控制指令。
-- 控制指令约 0.3–0.5 秒送达；如果超过约 12 秒收不到 Mac 新数据，手机自动切为「未连接」。
+- iPhone App 内置只监听 `127.0.0.1:8788` 的 TCP 服务；Mac 通过 `tools/usbmux.mjs` 连接手机端口（无需 WiFi，数据线不用开网络共享）。
+- `tools/usb-sync.mjs` 用行分隔 JSON 直接互推状态与控制指令：控制命令经 `POST /cmd`（带 `wait:1`）等待执行完毕后立即回推最新 `ctl`，Mac 上的控制助手 `tools/mediactl` 常驻执行 CoreAudio 音量/静音与 DisplayServices 亮度，单次控制往返约 12–40ms（偶发约 50ms）。
+- 手机每 0.5 秒读取一次 `Documents/` 中的 JSON 仍作为自动回退：`tools/usb-sync.mjs` 通过 `devicectl copy` 读写文件，并把手机写入的 `cmd.json` 转为 Mac 控制指令。
+- 如果超过约 12 秒收不到 Mac 新数据，手机自动切为「未连接」。
 
 ### 同一网络（可选，默认关闭）
 
@@ -129,14 +130,17 @@ launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server
 
 ```
 数据线模式（默认）
-Mac 服务 /api/* ──usb-sync(devicectl copy)──▶ iPhone Documents/*.json ──▶ SwiftUI 界面
-Mac 服务 /cmd ◀──usb-sync 读取 cmd.json──── iPhone Documents/cmd.json ◀── 用户操作
+usb-sync ──usbmuxd TCP 127.0.0.1:8788──▶ iPhone SwiftUI 界面（stats / ctl / media / 列表 / 封面）
+usb-sync ◀──同一连接上的行分隔 JSON──── iPhone 控制指令（ctl / app / media / 切歌）
+回退通道：Mac 服务 /api/* ──devicectl copy──▶ Documents/*.json ──▶ SwiftUI
+         Mac 服务 /cmd ◀──读取 cmd.json──── Documents/cmd.json ◀── iPhone 用户操作
 
 同一网络模式（可选）
 iPhone URLSession ── HTTP GET /api/*, POST /cmd ──▶ Mac 服务（PANEL_BIND / PANEL_TOKEN）
 ```
 
 iPhone 端主要文件：`state.json`（监控/媒体）、`controls.json`（音量/亮度/静音）、`playlist.json`、`covers.json`、`apps.json`、`icons.json`、`device.json`（USB 模式上报手机型号）；USB 模式的控制指令写入 `cmd.json`。
+这些 Documents JSON 同时是直连失败时的回退通道，不是直连模式下的主链路。
 
 Mac 服务会回读系统的真实音量、亮度和静音状态，并至少每 2 秒把控件状态推送一次；同步过来的状态只更新手机界面，不会被当成用户操作再发回 Mac。
 
@@ -149,6 +153,8 @@ Mac 服务会回读系统的真实音量、亮度和静音状态，并至少每 
 ├── tools/
 │   ├── usb-sync.mjs            # 数据线同步桥（被 server.mjs 加载）
 │   ├── usbmux.mjs
+│   ├── mediactl                # 常驻原生控制助手（CoreAudio 音量/静音 + DisplayServices 亮度）
+│   ├── mediactl.swift
 │   ├── brightness              # Mac 屏幕亮度读写工具（含 .swift 源码）
 │   └── nowplaying              # 读取系统 Now Playing（含 .swift 源码）
 ├── ios/                        # SwiftUI iPhone App 工程、安装/重签脚本

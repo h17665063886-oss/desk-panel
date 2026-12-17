@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { exec, execFile, execSync } from 'node:child_process';
+import { exec, execFile, execSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startSync } from './tools/usb-sync.mjs';
 
@@ -915,7 +915,8 @@ const CONTROLS = [
   { id: 'brightness', type: 'slider', label: '屏幕亮度', min: 0, max: 100, step: 1, unit: '%', group: '屏幕' },
   { id: 'mute', type: 'toggle', label: '静音', group: '声音' },
 ];
-let ctrlRev = 1;
+// 用启动时间做初值，保证服务重启后控制版本号仍高于手机缓存的旧版本
+let ctrlRev = Date.now();
 function setCtrl(key, val) {
   if (CTRL[key] !== val) { CTRL[key] = val; ctrlRev += 1; }
 }
@@ -933,38 +934,142 @@ async function readBrightness() {
   if (!Number.isNaN(v) && v >= 0 && v <= 1) { setCtrl('brightness', Math.round(v * 100)); return true; }
   return false;
 }
+
+// 常驻原生 helper：音量 / 静音 / 亮度都走 CoreAudio + DisplayServices，
+// 避免每次调节都启动一次 osascript 或命令行进程（那一步就要 50–200ms）。
+const MEDIACTL = path.join(__dirname, 'tools', 'mediactl');
+let ctlHelper = null;
+let ctlHelperSeq = 0;
+let ctlHelperWaiters = new Map();
+let ctlHelperStarting = false;
+let ctlHelperDisabled = false;
+let ctlHelperLogSaid = false;
+function syncCTL(obj) {
+  if (!obj) return;
+  if (typeof obj.volume === 'number') setCtrl('volume', Math.round(obj.volume));
+  if (typeof obj.muted === 'boolean') setCtrl('muted', obj.muted);
+  if (typeof obj.brightness === 'number') setCtrl('brightness', Math.round(obj.brightness));
+}
+function startCtlHelper() {
+  if (ctlHelper || ctlHelperStarting || ctlHelperDisabled) return;
+  if (!fs.existsSync(MEDIACTL)) return;
+  ctlHelperStarting = true;
+  let p;
+  try {
+    p = spawn(MEDIACTL, [], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, LANG: 'C' } });
+  } catch (e) {
+    ctlHelperStarting = false;
+    ctlHelperDisabled = true;
+    return;
+  }
+  ctlHelper = p;
+  if (!ctlHelperLogSaid) { ctlHelperLogSaid = true; console.log('[ctl] 原生控制通道已启用（CoreAudio / DisplayServices）'); }
+  let buf = '';
+  let alive = true;
+  p.stdout.setEncoding('utf8');
+  p.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      const id = Number(obj.id || 0);
+      if (id && ctlHelperWaiters.has(id)) {
+        const w = ctlHelperWaiters.get(id);
+        ctlHelperWaiters.delete(id);
+        clearTimeout(w.timer);
+        w.resolve(obj);
+      }
+      syncCTL(obj);
+    }
+  });
+  const fail = () => {
+    if (!alive) return;
+    alive = false;
+    if (ctlHelper === p) ctlHelper = null;
+    ctlHelperStarting = false;
+    for (const [, w] of ctlHelperWaiters) { clearTimeout(w.timer); w.resolve(null); }
+    ctlHelperWaiters.clear();
+    if (!ctlHelperDisabled) setTimeout(startCtlHelper, 1000).unref?.();
+  };
+  p.on('error', fail);
+  p.on('exit', fail);
+  ctlHelperStarting = false;
+  ctlCall('GET').then(syncCTL).catch(() => {});
+}
+function ctlCall(cmd, timeout = 1000) {
+  startCtlHelper();
+  if (!ctlHelper || !ctlHelper.stdin || !ctlHelper.stdin.writable) return Promise.resolve(null);
+  const id = ++ctlHelperSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ctlHelperWaiters.delete(id);
+      resolve(null);
+    }, timeout);
+    ctlHelperWaiters.set(id, { resolve, timer });
+    try {
+      ctlHelper.stdin.write(id + ' ' + cmd + '\n');
+    } catch (e) {
+      clearTimeout(timer);
+      ctlHelperWaiters.delete(id);
+      resolve(null);
+    }
+  });
+}
 // 串行 + 只保留最新值：拖动滑杆时 20 次/秒的请求不会堆成一串 osascript
 const ctlPending = new Map();
 let ctlRunning = false;
 function queueControl(id, v) {
-  ctlPending.set(id, v);
-  if (ctlRunning) return;
-  ctlRunning = true;
-  (async () => {
-    while (ctlPending.size) {
-      const [k, val] = ctlPending.entries().next().value;
-      ctlPending.delete(k);
-      try { await applyControl(k, val); } catch (e) { /* ignore */ }
-    }
-    ctlRunning = false;
-  })();
+  let ent = ctlPending.get(id);
+  if (!ent) { ent = { v, resolvers: [] }; ctlPending.set(id, ent); }
+  else { ent.v = v; }
+  let resolveFn;
+  const promise = new Promise((resolve) => { resolveFn = resolve; });
+  ent.resolvers.push(resolveFn);
+  if (!ctlRunning) {
+    ctlRunning = true;
+    (async () => {
+      while (ctlPending.size) {
+        const [k, item] = ctlPending.entries().next().value;
+        ctlPending.delete(k);
+        try { await applyControl(k, item.v); } catch (e) { /* ignore */ }
+        for (const r of item.resolvers) r(CTRL);
+      }
+      ctlRunning = false;
+    })();
+  }
+  return promise;
 }
 
 async function applyControl(id, v) {
   if (id === 'volume') {
     const n = Math.max(0, Math.min(100, Math.round(Number(v))));
+    if (ctlHelper) {
+      const st = await ctlCall('VOL ' + n);
+      if (st) { syncCTL(st); return true; }
+    }
     await runFile(OSA, ['-e', 'set volume output volume ' + n], 3000);
     setCtrl('volume', n);
     return true;
   }
   if (id === 'mute') {
     const on = !!v;
+    if (ctlHelper) {
+      const st = await ctlCall('MUTE ' + (on ? 1 : 0));
+      if (st) { syncCTL(st); return true; }
+    }
     await runFile(OSA, ['-e', 'set volume output muted ' + (on ? 'true' : 'false')], 3000);
     setCtrl('muted', on);
     return true;
   }
   if (id === 'brightness') {
     const n = Math.max(0, Math.min(100, Math.round(Number(v))));
+    if (ctlHelper) {
+      const st = await ctlCall('BRIGHT ' + n);
+      if (st) { syncCTL(st); return true; }
+    }
     const out = await runFile(BRIGHT, ['set', String(n / 100)], 3000);
     if (/^ok/i.test(String(out).trim())) { setCtrl('brightness', n); return true; }
     return false;
@@ -1193,10 +1298,16 @@ const server = http.createServer((req, res) => {
         if (process.env.CTL_LOG !== '0') console.log('[ctl] ' + Date.now() + ' ' + (req.socket.remoteAddress || '?') + ' ' + obj.id + '=' + obj.v);
         // 立即回 200，执行放到串行队列里；滑块不必等 osascript 启动
         const v = Number(obj.v);
-        queueControl(String(obj.id), v);
+        const done = queueControl(String(obj.id), v);
+        if (obj.wait) {
+          await done;
+          const ok = String(obj.id) === 'brightness' ? CTRL.brightness !== null : true;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok, id: obj.id, v: obj.v, vals: CTRL, rev: ctrlRev, items: CONTROLS }));
+        }
         const ok = String(obj.id) === 'brightness' ? CTRL.brightness !== null : true;
         res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ ok, id: obj.id, v: obj.v, vals: CTRL }));
+        return res.end(JSON.stringify({ ok, id: obj.id, v: obj.v, vals: CTRL, rev: ctrlRev }));
       }
 
       // 快捷启动：{t:'app', bid}
@@ -1253,7 +1364,15 @@ const server = http.createServer((req, res) => {
 });
 
 sampleCpu(); sampleMem(); sampleDisk(); sampleNet(); sampleBatt(); sampleChip(); sampleOs(); sampleMedia();
-scanApps(); scanPlaylists(); readVolume(); readBrightness();
+scanApps(); scanPlaylists();
+if (fs.existsSync(MEDIACTL)) {
+  startCtlHelper();
+  setInterval(() => { ctlCall('GET').then(syncCTL).catch(() => {}); }, 120);
+} else {
+  readVolume(); readBrightness();
+  setInterval(readVolume, 1000);
+  setInterval(readBrightness, 1200);
+}
 detectMacModel(); detectLanIp();
 setTimeout(() => buildIcons(), 5000);
 // 采样频率：CPU 靠 os.cpus() 差分（不 spawn 子进程），其余都是外部命令，能省就省
@@ -1265,8 +1384,6 @@ setInterval(sampleNet, 1200);
 setInterval(sampleBatt, 10000);
 // 播放列表：15 秒一轮（AppleScript 整表约 1 秒）；应用列表 10 分钟一轮
 setInterval(scanPlaylists, 15000);
-setInterval(readVolume, 1000);
-setInterval(readBrightness, 1200);
 setInterval(scanApps, 600000);
 setInterval(() => buildIcons(), 600000);
 setInterval(detectLanIp, 60000);

@@ -35,6 +35,9 @@ done
 for bin in nowplaying brightness; do
   install -m 755 "$ROOT/tools/$bin" "$APP_STAGE/tools/$bin"
 done
+if [ -x "$ROOT/tools/mediactl" ]; then
+  install -m 755 "$ROOT/tools/mediactl" "$APP_STAGE/tools/mediactl"
+fi
 install -m 755 "$ROOT/tools/resign-reminder.sh" "$APP_STAGE/tools/resign-reminder.sh"
 /usr/bin/ditto "$ROOT/lyrics" "$APP_STAGE/lyrics"
 install -m 644 "$ROOT/README.md" "$APP_STAGE/README.md"
