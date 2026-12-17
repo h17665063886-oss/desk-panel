@@ -1265,15 +1265,19 @@ struct MiniBar: View {
 
 struct ContentView: View {
     @StateObject private var store = PanelStore()
-    // 配色变化时由 ThemeManager 驱动刷新；页面状态（pageID 等）保持不动。
+    // 配色变化时由 ThemeManager 驱动刷新；页面状态（currentPage 等）保持不动。
     @ObservedObject private var theme = ThemeManager.shared
-    @State private var pageID: Int? = 0
-    @State private var settledPage: Int = 0
+    @State private var currentPage: Int = 0
+    @State private var pageDragOffset: CGFloat = 0
+    @State private var pageDragAxis: PageDragAxis?
     @State private var dotsOnRight = true
 
-    // scrollPosition 在滚动途中会短暂变为 nil，保留上一次落定的页码，
-    // 指示点才能从旧页平滑过渡到新页，而不是先跳回第一页。
-    private var page: Int { pageID ?? settledPage }
+    private var page: Int { currentPage }
+
+    private enum PageDragAxis {
+        case vertical
+        case horizontal
+    }
 
     /// 指示点整体贴边；横屏时摄像头（刘海）在哪一侧，就把点挪到另一侧。
     private func refreshDotSide() {
@@ -1317,35 +1321,29 @@ struct ContentView: View {
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(0..<3, id: \.self) { i in
-                            pageView(i)
-                                // 内层 id 随配色版本重建页面，外层 id 仍作为分页定位锚点。
-                                .id(theme.revision)
-                                .frame(width: w, height: h)
-                                // 原生交互式垂直分页过渡：跟手滑动、松手按速度吸附；
-                                // 手指途中抬起或反向时由系统弹簧回弹，效果对齐 iPhone 控制中心页面切换。
-                                .scrollTransition(.interactive, axis: .vertical) { content, phase in
-                                    let amount = min(abs(phase.value), 1)
-                                    return content
-                                        .scaleEffect(1 - 0.055 * amount)
-                                        .opacity(1 - 0.45 * amount)
-                                        .blur(radius: 2.0 * amount)
-                                }
-                                // id 必须放在 scrollTransition 外层，scrollPosition 才能可靠地
-                                // 把当前页码写回 pageID（否则指示点不会跟随翻页更新）。
-                                .id(i)
-                        }
+                ZStack {
+                    ForEach(0..<3, id: \.self) { i in
+                        // 自定义竖向分页：不使用 ScrollView + scrollPosition。
+                        // 后者在 LazyVStack 内与 scrollTransition 叠加时，真机滑到末页
+                        // 会被系统吸回上一页，同时 pageID 也没能可靠写回（指示点不跟随）。
+                        // 这里由 currentPage + 手指位移直接决定每页位置，松手按预测速度吸附
+                        // 或弹簧回弹，指示点读取同一个 currentPage，二者不会失同步。
+                        let progress = (CGFloat(i - currentPage) * h + pageDragOffset) / max(h, 1)
+                        let amount = min(abs(progress), 1)
+                        pageView(i)
+                            .id(theme.revision)
+                            .frame(width: w, height: h)
+                            .scaleEffect(1 - 0.055 * amount)
+                            .opacity(1 - 0.45 * amount)
+                            .blur(radius: 2.0 * amount)
+                            .offset(y: progress * h)
+                            .allowsHitTesting(i == currentPage)
                     }
-                    .scrollTargetLayout()
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $pageID)
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
                 .frame(width: w, height: h)
-                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .clipped()
+                .simultaneousGesture(pageSwipeGesture(height: h))
             }
 
             // 侧边居中玻璃指示点：贴边，摄像头在右时自动换到左边
@@ -1360,6 +1358,10 @@ struct ContentView: View {
             .padding(.vertical, 9)
             .padding(.horizontal, 7)
             .glassPill()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("页码指示")
+            .accessibilityValue("\(page)")
+            .accessibilityIdentifier("pageIndicator")
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: dotsOnRight ? .trailing : .leading)
             .padding(.horizontal, 10)
@@ -1376,16 +1378,12 @@ struct ContentView: View {
             for a in ProcessInfo.processInfo.arguments where a.hasPrefix("--page=") {
                 if let v = Int(a.dropFirst(7)) {
                     let target = min(2, max(0, v))
-                    pageID = target
-                    settledPage = target
+                    currentPage = target
                 }
             }
             if ProcessInfo.processInfo.arguments.contains("--settings") {
                 store.showConnSheet = true
             }
-        }
-        .onChange(of: pageID) { value in
-            if let value = value { settledPage = value }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { refreshDotSide() }
@@ -1395,6 +1393,47 @@ struct ContentView: View {
                 .onAppear { DebugProbe.write(g.size) }
                 .onChange(of: g.size) { _, s in DebugProbe.write(s) }
         })
+    }
+
+    private func pageSwipeGesture(height: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { v in
+                if pageDragAxis == nil {
+                    let dx = abs(v.translation.width)
+                    let dy = abs(v.translation.height)
+                    guard max(dx, dy) > 5 else { return }
+                    // 横向拖动优先交给播放页切歌、滑块等子控件；只有明确竖向拖动才翻页。
+                    pageDragAxis = dy >= dx * 1.15 ? .vertical : .horizontal
+                }
+                guard pageDragAxis == .vertical else { return }
+                var offset = v.translation.height
+                // 第一页 / 最后一页越界时加阻尼，模拟系统橡皮筋回弹。
+                if (currentPage == 0 && offset > 0) || (currentPage == 2 && offset < 0) {
+                    offset *= 0.28
+                }
+                pageDragOffset = offset
+            }
+            .onEnded { v in
+                defer { pageDragAxis = nil }
+                guard pageDragAxis == .vertical else {
+                    pageDragOffset = 0
+                    return
+                }
+                let translation = v.translation.height
+                let projected = v.predictedEndTranslation.height
+                let threshold = height * 0.22
+                var target = currentPage
+                if translation < -threshold || projected < -height * 0.35 {
+                    target += 1
+                } else if translation > threshold || projected > height * 0.35 {
+                    target -= 1
+                }
+                target = min(2, max(0, target))
+                withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+                    currentPage = target
+                    pageDragOffset = 0
+                }
+            }
     }
 }
 
