@@ -8,13 +8,35 @@
 
 /* Begin PBXBuildFile section */
 		AA0000000000000000000001 /* DeskPanelApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000002 /* DeskPanelApp.swift */; };
-		AA0000000000000000000003 /* PanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004 /* PanelView.swift */; };
+		AA0000000000000000000101 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000102 /* Models.swift */; };
+		AA0000000000000000000103 /* PanelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000104 /* PanelStore.swift */; };
+		AA0000000000000000000105 /* USBCommandServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000106 /* USBCommandServer.swift */; };
+		AA0000000000000000000107 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000108 /* Theme.swift */; };
+		AA0000000000000000000109 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000010A /* Components.swift */; };
+		AA000000000000000000010B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000010C /* ContentView.swift */; };
+		AA000000000000000000010D /* DebugView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000010E /* DebugView.swift */; };
+		AA000000000000000000010F /* DashboardPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000110 /* DashboardPage.swift */; };
+		AA0000000000000000000111 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000112 /* SettingsView.swift */; };
+		AA0000000000000000000113 /* PlayerPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000114 /* PlayerPage.swift */; };
+		AA0000000000000000000115 /* ControlPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000116 /* ControlPage.swift */; };
+		AA0000000000000000000117 /* AppsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000118 /* AppsPage.swift */; };
 		BB0000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000002 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000002 /* DeskPanelApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskPanelApp.swift; sourceTree = "<group>"; };
-		AA0000000000000000000004 /* PanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000102 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		AA0000000000000000000104 /* PanelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStore.swift; sourceTree = "<group>"; };
+		AA0000000000000000000106 /* USBCommandServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBCommandServer.swift; sourceTree = "<group>"; };
+		AA0000000000000000000108 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		AA000000000000000000010A /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		AA000000000000000000010C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		AA000000000000000000010E /* DebugView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000110 /* DashboardPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardPage.swift; sourceTree = "<group>"; };
+		AA0000000000000000000112 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000114 /* PlayerPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerPage.swift; sourceTree = "<group>"; };
+		AA0000000000000000000116 /* ControlPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlPage.swift; sourceTree = "<group>"; };
+		AA0000000000000000000118 /* AppsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsPage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000007 /* DeskPanel.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DeskPanel.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -42,7 +64,18 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000002 /* DeskPanelApp.swift */,
-				AA0000000000000000000004 /* PanelView.swift */,
+				AA0000000000000000000102 /* Models.swift */,
+				AA0000000000000000000104 /* PanelStore.swift */,
+				AA0000000000000000000106 /* USBCommandServer.swift */,
+				AA0000000000000000000108 /* Theme.swift */,
+				AA000000000000000000010A /* Components.swift */,
+				AA000000000000000000010C /* ContentView.swift */,
+				AA000000000000000000010E /* DebugView.swift */,
+				AA0000000000000000000110 /* DashboardPage.swift */,
+				AA0000000000000000000112 /* SettingsView.swift */,
+				AA0000000000000000000114 /* PlayerPage.swift */,
+				AA0000000000000000000116 /* ControlPage.swift */,
+				AA0000000000000000000118 /* AppsPage.swift */,
 				BB0000000000000000000002 /* Assets.xcassets */,
 			);
 			path = DeskPanel;
@@ -125,7 +158,18 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA0000000000000000000003 /* PanelView.swift in Sources */,
+				AA0000000000000000000101 /* Models.swift in Sources */,
+				AA0000000000000000000103 /* PanelStore.swift in Sources */,
+				AA0000000000000000000105 /* USBCommandServer.swift in Sources */,
+				AA0000000000000000000107 /* Theme.swift in Sources */,
+				AA0000000000000000000109 /* Components.swift in Sources */,
+				AA000000000000000000010B /* ContentView.swift in Sources */,
+				AA000000000000000000010D /* DebugView.swift in Sources */,
+				AA000000000000000000010F /* DashboardPage.swift in Sources */,
+				AA0000000000000000000111 /* SettingsView.swift in Sources */,
+				AA0000000000000000000113 /* PlayerPage.swift in Sources */,
+				AA0000000000000000000115 /* ControlPage.swift in Sources */,
+				AA0000000000000000000117 /* AppsPage.swift in Sources */,
 				AA0000000000000000000001 /* DeskPanelApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
