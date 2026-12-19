@@ -25,7 +25,7 @@ struct ControlPage: View {
                 header(landscape: landscape)
 
                 if landscape {
-                    // 标题下方直接铺开五个内容块，占满剩余高度；
+                    // 顶部状态栏下方直接铺开五个内容块，占满剩余高度；
                     // 底边由 pagePadding 的底部内边距决定，与第一页保持一致。
                     GeometryReader { inner in
                         let gap: CGFloat = 12
@@ -213,12 +213,9 @@ struct ControlPage: View {
 
     private func header(landscape: Bool) -> some View {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    LinkChip(store: store)
-                    SettingsButton(store: store)
-                }
-                Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold)).foregroundStyle(T.text)
+            HStack(spacing: 8) {
+                LinkChip(store: store)
+                SettingsButton(store: store)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 1) {

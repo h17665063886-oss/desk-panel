@@ -101,41 +101,8 @@ struct ContentView: View {
             }
 
             // 侧边居中的固定导航栏：始终位于屏幕右侧（随刘海方向避让），
-            // 三页共用同一个页码状态，点击即可切换，竖向滑动翻页由系统 paging 处理。
-            VStack(spacing: 3) {
-                ForEach(Self.navItems) { item in
-                    let selected = page == item.id
-                    Button {
-                        goToPage(item.id)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: item.systemImage)
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(height: 17)
-                            Text(item.compactTitle)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(selected ? T.blue : T.dim)
-                        .frame(width: 42, height: 46)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background {
-                        if selected {
-                            navSelectionGlass()
-                        }
-                    }
-                    .accessibilityLabel(item.title)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("navTab\(item.id)")
-                }
-            }
-            .padding(4)
-            .glassPanel(28)
-            .animation(.spring(response: 0.36, dampingFraction: 0.82), value: page)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("pageNavigationBar")
+            // 三页共用同一个页码状态，样式与交互参考 SwiftUI 原生 Liquid Glass 标签栏。
+            navBar
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: navOnRight ? .trailing : .leading)
             .padding(.horizontal, 5)
@@ -177,19 +144,69 @@ struct ContentView: View {
         let clamped = min(2, max(0, target))
         guard clamped != page else { return }
         settledPage = clamped
-        withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+        withAnimation(.snappy(duration: 0.32, extraBounce: 0.04)) {
             pageID = clamped
         }
     }
 
-    /// 仿系统底部标签栏的滑动玻璃选中块：随页码在三个入口之间移动，并使用主题色高亮。
+    /// 导航栏主体：iOS 26 下放进 GlassEffectContainer，让外框与选中玻璃块像原生标签栏一样融合。
+    @ViewBuilder
+    private var navBar: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) {
+                navBarContent
+            }
+        } else {
+            navBarContent
+        }
+    }
+
+    private var navBarContent: some View {
+        VStack(spacing: 3) {
+            ForEach(Self.navItems) { item in
+                let selected = page == item.id
+                Button {
+                    goToPage(item.id)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(height: 17)
+                        Text(item.compactTitle)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(selected ? T.blue : T.dim)
+                    .frame(width: 42, height: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background {
+                    if selected {
+                        navSelectionGlass()
+                    }
+                }
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("navTab\(item.id)")
+            }
+        }
+        .padding(4)
+        .glassPanel(28)
+        .animation(.snappy(duration: 0.30, extraBounce: 0.04), value: page)
+        .sensoryFeedback(.selection, trigger: page)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pageNavigationBar")
+    }
+
+    /// 仿系统标签栏的滑动玻璃选中块：随页码在三个入口之间移动，并使用当前主题色高亮。
     @ViewBuilder
     private func navSelectionGlass() -> some View {
         let shape = Capsule(style: .continuous)
         if #available(iOS 26.0, *) {
             shape
-                .fill(T.blue.opacity(0.14))
-                .glassEffect(.regular.tint(T.blue.opacity(0.28)).interactive(), in: shape)
+                .fill(T.blue.opacity(0.12))
+                .glassEffect(.regular.tint(T.blue.opacity(0.32)).interactive(), in: shape)
                 .matchedGeometryEffect(id: "navSelectionGlass", in: navGlassNS)
         } else {
             shape
