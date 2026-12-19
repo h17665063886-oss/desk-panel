@@ -1108,7 +1108,8 @@ function resolveAppBundle(appPath) {
   if (fs.existsSync(path.join(appPath, 'Contents', 'Info.plist'))) return appPath;
   try {
     const real = fs.realpathSync(path.join(appPath, 'WrappedBundle'));
-    if (real.endsWith('.app') && fs.existsSync(path.join(real, 'Contents', 'Info.plist'))) return real;
+    if (real.endsWith('.app')
+      && (fs.existsSync(path.join(real, 'Contents', 'Info.plist')) || fs.existsSync(path.join(real, 'Info.plist')))) return real;
   } catch (e) { /* ignore */ }
   try {
     const wrapperDir = path.join(appPath, 'Wrapper');
