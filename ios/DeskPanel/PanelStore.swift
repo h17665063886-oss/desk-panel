@@ -29,6 +29,8 @@ final class PanelStore: ObservableObject {
     private var lastCoversRev = -1
     private var mediaFileStamp: Date?
     private var lastMediaArt = ""
+    private var usbAppsRev = -1
+    private var usbIconsRev = -1
 
     // LAN 通道
     private var lanTask: Task<Void, Never>?
@@ -213,12 +215,16 @@ final class PanelStore: ObservableObject {
         case "playlist":
             if let f = try? dec.decode(BridgeFrame<Playlist>.self, from: data), let p = f.d { playlist = p }
         case "apps":
-            if let f = try? dec.decode(BridgeFrame<AppsFile>.self, from: data), let a = f.d?.apps { apps = a }
+            if let f = try? dec.decode(BridgeFrame<AppsFile>.self, from: data), let a = f.d?.apps {
+                apps = a
+                usbAppsRev = f.d?.rev ?? usbAppsRev
+            }
         case "icons":
             if let f = try? dec.decode(BridgeFrame<IconsFile>.self, from: data), let map = f.d?.icons {
                 var out: [String: UIImage] = [:]
                 for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
                 icons = out
+                usbIconsRev = f.d?.rev ?? usbIconsRev
             }
         case "covers":
             if let f = try? dec.decode(BridgeFrame<CoversFile>.self, from: data), let map = f.d?.covers {
@@ -272,13 +278,21 @@ final class PanelStore: ObservableObject {
             if let m: MediaInfo = read("media.json", as: MediaInfo.self) { applyMedia(m) }
         }
 
-        if let f: AppsFile = read("apps.json", as: AppsFile.self), let list = f.apps, apps.count != list.count {
-            apps = list
+        if let f: AppsFile = read("apps.json", as: AppsFile.self), let list = f.apps {
+            let rev = f.rev ?? -1
+            if rev != usbAppsRev || apps.count != list.count {
+                usbAppsRev = rev
+                apps = list
+            }
         }
-        if let f: IconsFile = read("icons.json", as: IconsFile.self), let map = f.icons, icons.count != map.count {
-            var out: [String: UIImage] = [:]
-            for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
-            icons = out
+        if let f: IconsFile = read("icons.json", as: IconsFile.self), let map = f.icons {
+            let rev = f.rev ?? -1
+            if rev != usbIconsRev || icons.count != map.count {
+                usbIconsRev = rev
+                var out: [String: UIImage] = [:]
+                for (k, v) in map { if let img = Self.decodeImage(v) { out[k] = img } }
+                icons = out
+            }
         }
         if let p: Playlist = read("playlist.json", as: Playlist.self) { playlist = p }
         if let c: CtlInfo = read("controls.json", as: CtlInfo.self) {

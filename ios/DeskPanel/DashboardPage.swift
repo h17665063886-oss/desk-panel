@@ -64,16 +64,16 @@ struct DashboardPage: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .top, spacing: 4) {
                 Text(c.0)
-                    .font(.system(size: compact ? 64 : 78, weight: .light, design: .rounded))
+                    .font(.system(size: compact ? 100 : 86, weight: .light, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(T.text)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
                 Text(c.1)
-                    .font(.system(size: 22, weight: .light, design: .rounded))
+                    .font(.system(size: compact ? 28 : 24, weight: .light, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(T.faint)
-                    .padding(.top, 12)
+                    .padding(.top, compact ? 18 : 14)
             }
             Text(dateText)
                 .font(.system(size: compact ? 11 : 12, weight: .medium))

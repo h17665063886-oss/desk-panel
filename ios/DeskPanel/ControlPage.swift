@@ -287,28 +287,42 @@ struct ControlPage: View {
         let mem = store.stats?.mem?.pct ?? 0
         let batt = store.stats?.battery?.pct ?? 0
         let rate = MetricFormat.rateParts(netBytes)
+        let netCeiling = netRingCeiling(history: store.stats?.netHist ?? [], current: netBytes)
 
-        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
-            GridRow {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 8),
+                GridItem(.flexible())
+            ],
+            spacing: 6
+        ) {
                 MetricRing(title: "CPU", value: "\(Int(cpu))%", progress: cpu / 100, color: T.blue)
                 MetricRing(title: "内存", value: "\(Int(mem))%", progress: mem / 100, color: T.mauve)
-            }
-            GridRow {
                 MetricRing(title: "网络", value: rate.value, unit: rate.unit,
-                           progress: min(netBytes / 5_000_000, 1), color: T.green)
+                           progress: netBytes / netCeiling, color: T.green)
                 MetricRing(title: "电量", value: "\(Int(batt))%", progress: batt / 100, color: T.pink)
-            }
         }
-        .padding(14)
+        .padding(8)
         .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil, alignment: .center)
         .glassPanel(20)
+    }
+
+    /// 网络圆环动态封顶：取当前值与历史峰的 1.15 倍，再向上取整到易读档位。
+    private static let netCeilingsMB: [Double] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
+
+    private func netRingCeiling(history: [Double], current: Double) -> Double {
+        let peak = max(current, history.max() ?? 0)
+        let needed = max(peak * 1.15, 1_048_576)
+        let mb = Self.netCeilingsMB.first { $0 * 1_048_576 >= needed }
+            ?? Self.netCeilingsMB[Self.netCeilingsMB.count - 1]
+        return mb * 1_048_576
     }
 }
 
 // MARK: - 圆环指标
 
-/// 点阵圆环：激活圆弧使用第一页对应指标的强调色，未激活点为中性色。
-/// 圆环中心显示数据名称与放大的数值（速率拆成数值 + 小单位）。
+/// 噪点轨道 + 点阵圆环：激活点从 12 点方向起逆时针铺开，
+/// 两端带短刻度线；中心显示数据名称与放大的数值（速率拆成数值 + 小单位）。
 private struct MetricRing: View {
     let title: String
     let value: String
@@ -316,8 +330,8 @@ private struct MetricRing: View {
     let progress: Double
     let color: Color
 
-    private let size: CGFloat = 68
-    private let dotCount = 32
+    private let size: CGFloat = 70
+    private let dotCount = 36
     private let dotSize: CGFloat = 2.9
 
     private var clampedProgress: Double {
@@ -326,13 +340,25 @@ private struct MetricRing: View {
 
     var body: some View {
         ZStack {
+            RingNoise(size: size)
+
             ForEach(0..<dotCount, id: \.self) { i in
                 let active = Double(i) / Double(dotCount) < clampedProgress
                 Circle()
                     .fill(active ? color : T.overlay1.opacity(0.65))
                     .frame(width: dotSize, height: dotSize)
                     .offset(y: -(size - dotSize) / 2)
-                    .rotationEffect(.degrees(Double(i) / Double(dotCount) * 360))
+                    // 负角度 = 从 12 点方向起逆时针排列。
+                    .rotationEffect(.degrees(-Double(i) / Double(dotCount) * 360))
+            }
+
+            // 弧两端（12 点起点 + 当前进度终点）的短刻度线。
+            ForEach(0..<2, id: \.self) { i in
+                Capsule()
+                    .fill(T.text.opacity(0.85))
+                    .frame(width: 1.6, height: 8)
+                    .offset(y: -(size / 2 - 4))
+                    .rotationEffect(.degrees(i == 0 ? 0 : -clampedProgress * 360))
             }
 
             VStack(spacing: 0) {
@@ -343,18 +369,18 @@ private struct MetricRing: View {
                 if let unit {
                     HStack(alignment: .firstTextBaseline, spacing: 1.5) {
                         Text(value)
-                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                            .font(.system(size: 18, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(T.text)
                         Text(unit)
-                            .font(.system(size: 8, weight: .medium))
+                            .font(.system(size: 8.5, weight: .medium))
                             .foregroundStyle(T.dim)
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
                 } else {
                     Text(value)
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .font(.system(size: 18, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(T.text)
                         .lineLimit(1)
@@ -367,5 +393,51 @@ private struct MetricRing: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(unit.map { "\(value) \($0)" } ?? value)
+    }
+}
+
+/// 圆环底部的细颗粒噪点轨道。全部使用当前主题的 T.text / T.overlay1，
+/// 固定伪随机种子保证每帧纹理稳定，不引入额外配色。
+private struct RingNoise: View {
+    let size: CGFloat
+
+    var body: some View {
+        Canvas { context, _ in
+            let center = CGPoint(x: size / 2, y: size / 2)
+            let inner = size / 2 - 8.6
+            let outer = size / 2 - 2.0
+            let bandRadius = (inner + outer) / 2
+            let bandWidth = outer - inner
+
+            let bandRect = CGRect(x: center.x - bandRadius, y: center.y - bandRadius,
+                                  width: bandRadius * 2, height: bandRadius * 2)
+            context.stroke(Path(ellipseIn: bandRect),
+                           with: .color(T.overlay1.opacity(0.24)),
+                           lineWidth: bandWidth)
+
+            var seed: UInt64 = 0x9E3779B97F4A7C15
+            for _ in 0..<260 {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let angle = Double(seed >> 32) / 4_294_967_296.0 * Double.pi * 2
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let radial = Double(seed >> 32) / 4_294_967_296.0
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let grain = Double(seed >> 32) / 4_294_967_296.0
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let tone = Double(seed >> 32) / 4_294_967_296.0
+
+                let radius = inner + (outer - inner) * radial
+                let dot = 0.5 + grain * 0.85
+                let point = CGPoint(x: center.x + cos(angle) * radius,
+                                    y: center.y + sin(angle) * radius)
+                let rect = CGRect(x: point.x - dot / 2, y: point.y - dot / 2,
+                                  width: dot, height: dot)
+                let base = tone > 0.5 ? T.text : T.overlay1
+                context.fill(Path(ellipseIn: rect),
+                             with: .color(base.opacity(0.07 + grain * 0.18)))
+            }
+        }
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
     }
 }

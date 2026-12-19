@@ -1092,9 +1092,30 @@ let iconsBuilding = false;
 
 function readPlist(appPath, key) {
   try {
-    return execSync('/usr/libexec/PlistBuddy -c "Print :' + key + '" ' + JSON.stringify(path.join(appPath, 'Contents', 'Info.plist')),
+    const candidates = [
+      path.join(appPath, 'Contents', 'Info.plist'),
+      path.join(appPath, 'Info.plist'),
+    ];
+    const plist = candidates.find((p) => fs.existsSync(p)) || candidates[0];
+    return execSync('/usr/libexec/PlistBuddy -c "Print :' + key + '" ' + JSON.stringify(plist),
       { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch (e) { return ''; }
+}
+
+// PlayCover 包装应用顶层没有 Contents/Info.plist，真正的 app 在
+// WrappedBundle 符号链接或 Wrapper/*.app 里；脚本包装应用则保留顶层。
+function resolveAppBundle(appPath) {
+  if (fs.existsSync(path.join(appPath, 'Contents', 'Info.plist'))) return appPath;
+  try {
+    const real = fs.realpathSync(path.join(appPath, 'WrappedBundle'));
+    if (real.endsWith('.app') && fs.existsSync(path.join(real, 'Contents', 'Info.plist'))) return real;
+  } catch (e) { /* ignore */ }
+  try {
+    const wrapperDir = path.join(appPath, 'Wrapper');
+    const nested = fs.readdirSync(wrapperDir).find((name) => name.endsWith('.app'));
+    if (nested) return path.join(wrapperDir, nested);
+  } catch (e) { /* ignore */ }
+  return appPath;
 }
 
 async function scanApps() {
@@ -1103,10 +1124,18 @@ async function scanApps() {
   try {
     const found = new Map();
     const addApp = (p) => {
-      const bid = readPlist(p, 'CFBundleIdentifier');
-      if (!bid || found.has(bid)) return;
-      const disp = APP_NAME_OVERRIDES[bid] || readPlist(p, 'CFBundleDisplayName') || readPlist(p, 'CFBundleName') || path.basename(p, '.app');
-      found.set(bid, { bid, name: disp, path: p });
+      const bundlePath = resolveAppBundle(p);
+      // 脚本包装 app 的 Info.plist 可能没有 CFBundleIdentifier：合成稳定 id，
+      // 同时保留顶层 path 给 `open -a` 启动使用。
+      const bid = readPlist(bundlePath, 'CFBundleIdentifier') || ('local.app.' + fnv(p));
+      if (found.has(bid)) return;
+      const disp = APP_NAME_OVERRIDES[bid]
+        || readPlist(bundlePath, 'CFBundleDisplayName')
+        || readPlist(p, 'CFBundleDisplayName')
+        || readPlist(bundlePath, 'CFBundleName')
+        || readPlist(p, 'CFBundleName')
+        || path.basename(p, '.app');
+      found.set(bid, { bid, name: disp, path: p, bundlePath });
     };
     for (const dir of APP_DIRS) {
       let ents = [];
@@ -1127,6 +1156,7 @@ async function scanApps() {
       apps.rev += 1;
       apps.at = Date.now();
       console.log('[apps] 扫描到 ' + list.length + ' 个应用（rev ' + apps.rev + '）');
+      setTimeout(() => buildIcons(), 500);
     }
   } finally { appsScanning = false; }
 }
@@ -1137,10 +1167,18 @@ function icnsOf(appPath) {
     const named = readPlist(appPath, 'CFBundleIconFile');
     if (named) {
       const f = named.endsWith('.icns') ? named : named + '.icns';
-      if (fs.existsSync(path.join(res, f))) return path.join(res, f);
+      for (const dir of [res, appPath]) {
+        if (fs.existsSync(path.join(dir, f))) return path.join(dir, f);
+      }
     }
-    const files = fs.readdirSync(res).filter((f) => f.endsWith('.icns')).sort();
-    return files.length ? path.join(res, files[0]) : '';
+    if (fs.existsSync(res)) {
+      const files = fs.readdirSync(res).filter((f) => f.endsWith('.icns')).sort();
+      if (files.length) return path.join(res, files[0]);
+    }
+    // PlayCover 包装的 iOS app 没有 Contents/Resources，图标是 bundle 根目录的 AppIcon*.png。
+    const pngs = fs.readdirSync(appPath).filter((f) => /^AppIcon.*\.png$/i.test(f));
+    const preferred = pngs.find((f) => f.includes('76x76')) || pngs.find((f) => f.includes('60x60')) || pngs[0];
+    return preferred ? path.join(appPath, preferred) : '';
   } catch (e) { return ''; }
 }
 
@@ -1151,10 +1189,10 @@ async function buildIcons() {
     const dir = path.join(os.tmpdir(), 'deskpanel-icons');
     fs.mkdirSync(dir, { recursive: true });
     let added = 0;
-    for (const app of apps.list.slice(0, 64)) {
+    for (const app of apps.list) {
       try {
         if (icons.map[app.bid]) continue;
-        const src = icnsOf(app.path);
+        const src = icnsOf(app.bundlePath || app.path);
         if (!src) continue;
         const out = path.join(dir, app.bid + '-64.png');
         if (!fs.existsSync(out)) await runFile(SIPS, ['-s', 'format', 'png', '-Z', '64', src, '--out', out], 6000);
