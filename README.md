@@ -22,13 +22,13 @@ iPhone 端是原生 SwiftUI App；Mac 端包含本地服务、数据线同步桥
 
 ## 安装包（已在仓库代码中）
 
-安装包已放在本仓库的 [`dist/`](dist/) 目录，也可以从 [GitHub Release v1.0.0](https://github.com/h17665063886-oss/desk-panel/releases/tag/v1.0.0) 下载：
+安装包已放在本仓库的 [`dist/`](dist/) 目录，也可以从 [GitHub Release v2.1.0](https://github.com/h17665063886-oss/desk-panel/releases/tag/v2.1.0) 下载：
 
 | 平台 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
-| macOS（Apple Silicon） | [`AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg`](dist/AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg) | 约 38 MB | 自带 Node v24.21.0，安装 Mac 服务、同步桥、LaunchAgent 与重签提醒 |
-| macOS（Apple Silicon） | [`AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg`](dist/AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg) | 约 44 MB | 桌面 App（主窗口 + 菜单栏，内含服务副本），拖入 Applications 安装 |
-| iPhone（iOS 17+） | [`AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa`](dist/AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa) | 约 0.8 MB | **未签名** Release 包，不含证书、描述文件或设备 UDID |
+| macOS（Apple Silicon） | [`AXIOM-DeskPanel-macOS-arm64-2.1.0.pkg`](dist/AXIOM-DeskPanel-macOS-arm64-2.1.0.pkg) | 约 38 MB | 自带 Node v24.21.0，安装 Mac 服务、同步桥、LaunchAgent 与重签提醒 |
+| macOS（Apple Silicon） | [`AXIOM-DeskPanel-macOS-arm64-2.1.0.dmg`](dist/AXIOM-DeskPanel-macOS-arm64-2.1.0.dmg) | 约 44 MB | 桌面 App（主窗口 + 菜单栏，内含服务副本），拖入 Applications 安装 |
+| iPhone（iOS 17+） | [`AXIOM-DeskPanel-iOS-2.1.0-unsigned.ipa`](dist/AXIOM-DeskPanel-iOS-2.1.0-unsigned.ipa) | 约 0.8 MB | **未签名** Release 包，不含证书、描述文件或设备 UDID |
 
 三个安装包的 SHA-256 校验值见 [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt)：
 
@@ -55,7 +55,7 @@ shasum -a 256 -c SHA256SUMS.txt
 **方式 A：`.pkg`（只装服务）**
 
 ```bash
-sudo installer -pkg AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg -target /
+sudo installer -pkg AXIOM-DeskPanel-macOS-arm64-2.1.0.pkg -target /
 ```
 
 文件安装到 `/Applications/AXIOM DeskPanel/`，并写入用户级 LaunchAgent：`com.juzhi.deskpanel.server` 与 `com.juzhi.deskpanel.resign`。服务随登录启动并监听 `127.0.0.1:8787`，仅供 iPhone 数据线同步与同一网络直连使用。
@@ -86,7 +86,7 @@ launchctl kickstart -k gui/$(id -u)/com.juzhi.deskpanel.server
 
 ### 3. 安装 iPhone 端
 
-`AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa` 不能直接安装，需要用自己的 Apple ID 重签：
+`AXIOM-DeskPanel-iOS-2.1.0-unsigned.ipa` 不能直接安装，需要用自己的 Apple ID 重签：
 
 - 用 Xcode 打开 `ios/DeskPanel.xcodeproj`，选择自己的 Team，连接 iPhone 后按 ⌘R；或
 - 用 Sideloadly / AltStore 等工具导入 IPA，并登录自己的 Apple ID 签名安装。
@@ -185,9 +185,9 @@ NODE_BIN=/path/to/arm64/node bash packaging/macos/build-dmg.sh
 bash packaging/ios/build-ipa.sh
 
 # 生成校验值
-(cd dist && shasum -a 256 AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg \
-  AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg \
-  AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa > SHA256SUMS.txt)
+(cd dist && shasum -a 256 AXIOM-DeskPanel-macOS-arm64-2.1.0.pkg \
+  AXIOM-DeskPanel-macOS-arm64-2.1.0.dmg \
+  AXIOM-DeskPanel-iOS-2.1.0-unsigned.ipa > SHA256SUMS.txt)
 ```
 
 直接运行 Mac 服务：

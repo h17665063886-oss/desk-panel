@@ -1,3 +1,3 @@
-e5de2ba266130225fc479c1ab05851a3d4e741268bb5fe9ec62df4453ed3848a  AXIOM-DeskPanel-macOS-arm64-1.0.0.pkg
-21f478bdd5bfb8996653b778b3e41871dee2eef8f15a07c43b460c330ced4365  AXIOM-DeskPanel-macOS-arm64-1.0.0.dmg
-b88d4244f9188ba5519626867e0f2ea1cee6789c4120ce81e03fc44ba4b6662a  AXIOM-DeskPanel-iOS-1.0.0-unsigned.ipa
+1a492a75fbe5101150bd78eaa47b2b34a233f40340bae64fc195cbd91ea195a5  AXIOM-DeskPanel-macOS-arm64-2.1.0.pkg
+cedefe6d7a90bc964430c0b53b71c8cc11fbdfc4a9a8dffaebbe8cc97ffdc449  AXIOM-DeskPanel-macOS-arm64-2.1.0.dmg
+d8f486685fd21493b03b35a7331b457054fce13c78c3395f7a9c81ac7f26bde6  AXIOM-DeskPanel-iOS-2.1.0-unsigned.ipa

@@ -5,7 +5,7 @@
 #   NODE_BIN=/path/to/arm64/node bash packaging/macos/build-dmg.sh
 #
 # 环境变量：
-#   VERSION  版本号，默认 1.0.0（写入 CFBundleShortVersionString 与 DMG 文件名）
+#   VERSION  版本号，默认 2.1.0（写入 CFBundleShortVersionString 与 DMG 文件名）
 #   NODE_BIN 打包进 App 的 arm64 Node 可执行文件，默认 command -v node
 #   OUT_DIR  产物目录，默认 <repo>/dist
 #   ARCH     仅支持 arm64
@@ -18,7 +18,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-2.1.0}"
 ARCH="${ARCH:-arm64}"
 OUT_DIR="${OUT_DIR:-$REPO_DIR/dist}"
 NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
