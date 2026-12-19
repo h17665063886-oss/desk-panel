@@ -78,11 +78,11 @@ final class PanelStore: ObservableObject {
     /// 左上角状态标签文案：未连接 / 数据线 / 同一网络
     var linkLabel: String { connected ? connMode.title : "未连接" }
 
-    /// Mac 型号说明行（主机信息附近用）
+    /// Mac 型号说明行（只显示可读型号名，不再拼接 Mac14,2 这类硬件标识）
     var macModelLine: String? {
-        guard let id = stats?.macModel, !id.isEmpty else { return nil }
-        if let name = stats?.macModelName, !name.isEmpty { return "\(name) · \(id)" }
-        return id
+        if let name = stats?.macModelName, !name.isEmpty { return name }
+        if let id = stats?.macModel, !id.isEmpty { return id }
+        return nil
     }
 
     func start() {

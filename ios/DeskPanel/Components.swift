@@ -47,7 +47,6 @@ extension View {
 struct Sparkline: View {
     var values: [Double]
     var color: Color
-    var logScale: Bool = false
 
     private struct Point: Identifiable {
         let id: Int
@@ -57,31 +56,17 @@ struct Sparkline: View {
     private var points: [Point] {
         values.suffix(40).map { $0.isFinite ? max(0, $0) : 0 }
             .enumerated()
-            .map { Point(id: $0.offset, value: logScale ? log1p($0.element) : $0.element) }
+            .map { Point(id: $0.offset, value: $0.element) }
     }
 
     private var upperBound: Double {
         let vals = points.map(\.value)
         guard !vals.isEmpty else { return 1 }
-        if logScale {
-            // 与旧图一致：用 75 分位当上限，偶发峰值不把常态波动压成直线。
-            let sorted = vals.sorted()
-            let idx = min(sorted.count - 1, Int(Double(max(0, sorted.count - 1)) * 0.75))
-            return max(sorted[idx], log1p(8192))
-        }
         return max(vals.max() ?? 1, 1)
     }
 
     var body: some View {
         Chart(points) { point in
-            AreaMark(
-                x: .value("Index", point.id),
-                yStart: .value("Min", 0),
-                yEnd: .value("Value", point.value)
-            )
-            .foregroundStyle(color.opacity(0.16))
-            .interpolationMethod(.linear)
-
             LineMark(
                 x: .value("Index", point.id),
                 y: .value("Value", point.value)
@@ -132,25 +117,17 @@ struct StatCard<Content: View>: View {
             }
             extra()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            ProgressView(value: min(max(progress ?? 0, 0), 1))
-                .progressViewStyle(.linear)
-                .tint(progress == nil ? T.surface1 : accent)
-            .frame(height: 4)
+            // 只在卡片明确需要进度条时渲染；CPU / 网络 / 芯片卡完全由内容自己决定。
+            if let progress {
+                ProgressView(value: min(max(progress, 0), 1))
+                    .progressViewStyle(.linear)
+                    .tint(accent)
+                    .frame(height: 4)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel(22)
-    }
-}
-
-struct MiniBar: View {
-    var pct: Double
-    var color: Color
-    var body: some View {
-        ProgressView(value: min(max(pct, 0), 1))
-            .progressViewStyle(.linear)
-            .tint(color)
-        .frame(height: 4)
     }
 }
 

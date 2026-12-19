@@ -25,28 +25,41 @@ struct ControlPage: View {
                 header(landscape: landscape)
 
                 if landscape {
-                    Spacer(minLength: 0)
-                    HStack(alignment: .top, spacing: 14) {
-                        slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill") { v in
-                            store.send(["t": "ctl", "id": "volume", "v": Int(v)])
-                        }
-                        .frame(maxWidth: .infinity)
+                    // 标题下方直接铺开五个内容块，占满剩余高度；
+                    // 底边由 pagePadding 的底部内边距决定，与第一页保持一致。
+                    GeometryReader { inner in
+                        let gap: CGFloat = 12
+                        let row2H = min(max(146, inner.size.height * 0.5),
+                                        max(120, inner.size.height - gap - 84))
+                        let row1H = max(84, inner.size.height - row2H - gap)
 
-                        slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill") { v in
-                            store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
-                        }
-                        .frame(maxWidth: .infinity)
+                        VStack(spacing: gap) {
+                            HStack(alignment: .top, spacing: 14) {
+                                slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill", fill: true) { v in
+                                    store.send(["t": "ctl", "id": "volume", "v": Int(v)])
+                                }
+                                .frame(maxWidth: .infinity)
 
-                        muteCard.frame(width: 150)
+                                slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill", fill: true) { v in
+                                    store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                muteCard(fill: true).frame(width: 150)
+                            }
+                            .frame(height: row1H)
+
+                            HStack(alignment: .top, spacing: 14) {
+                                quickApps(landscape: true, fill: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                miniStats(fill: true)
+                                    .frame(width: 300)
+                            }
+                            .frame(height: row2H)
+                        }
+                        .frame(width: inner.size.width, height: inner.size.height, alignment: .top)
                     }
-                    HStack(alignment: .top, spacing: 14) {
-                        quickApps(landscape: true, fill: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: 146)
-                        miniStats(fill: true)
-                            .frame(width: 300)
-                            .frame(height: 146)
-                    }
+                    .frame(maxHeight: .infinity)
                 } else {
                     slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill") { v in
                         store.send(["t": "ctl", "id": "volume", "v": Int(v)])
@@ -56,12 +69,13 @@ struct ControlPage: View {
                         store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
                     }
 
-                    muteCard
+                    muteCard()
                     quickApps(landscape: false)
                     miniStats()
                     Spacer(minLength: 0)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .pagePadding(pad)
         }
         .onAppear {
@@ -205,7 +219,6 @@ struct ControlPage: View {
                     SettingsButton(store: store)
                 }
                 Text("系统控制").font(.system(size: landscape ? 24 : 26, weight: .semibold)).foregroundStyle(T.text)
-                Text("音量 · 亮度 · 静音").font(.system(size: 12)).foregroundStyle(T.dim)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 1) {
@@ -219,7 +232,7 @@ struct ControlPage: View {
         }
     }
 
-    private var muteCard: some View {
+    private func muteCard(fill: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("静音", systemImage: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -244,6 +257,7 @@ struct ControlPage: View {
                 .tint(T.blue)
         }
         .padding(16)
+        .frame(maxHeight: fill ? .infinity : nil, alignment: .center)
         .glassPanel(20)
     }
 
@@ -254,7 +268,7 @@ struct ControlPage: View {
         if let m = c.muted { muted = m }
     }
 
-    private func slider(title: String, value: Binding<Double>, icon: String, onCommit: @escaping (Double) -> Void) -> some View {
+    private func slider(title: String, value: Binding<Double>, icon: String, fill: Bool = false, onCommit: @escaping (Double) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(title, systemImage: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(T.dim)
@@ -271,15 +285,17 @@ struct ControlPage: View {
             .tint(T.blue)
         }
         .padding(16)
+        .frame(maxHeight: fill ? .infinity : nil, alignment: .center)
         .glassPanel(20)
     }
 
+    @ViewBuilder
     private func miniStats(fill: Bool = false) -> some View {
+        let netBytes = (store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)
         VStack(spacing: 8) {
             miniRow("CPU", "\(Int(store.stats?.cpu ?? 0))%", (store.stats?.cpu ?? 0) / 100, T.blue)
             miniRow("内存", "\(Int(store.stats?.mem?.pct ?? 0))%", (store.stats?.mem?.pct ?? 0) / 100, T.mauve)
-            miniRow("网络", "\(Int(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 1024)) KB/s",
-                    min(((store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)) / 5_000_000, 1), T.green)
+            miniRow("网络", MetricFormat.rateText(netBytes), min(netBytes / 5_000_000, 1), T.green)
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
@@ -289,8 +305,17 @@ struct ControlPage: View {
     private func miniRow(_ label: String, _ value: String, _ pct: Double, _ color: Color) -> some View {
         HStack(spacing: 8) {
             Text(label).font(.system(size: 11.5)).foregroundStyle(T.dim).frame(width: 34, alignment: .leading)
-            MiniBar(pct: pct, color: color)
-            Text(value).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(T.text).frame(width: 62, alignment: .trailing)
+            ProgressView(value: min(max(pct, 0), 1))
+                .progressViewStyle(.linear)
+                .tint(color)
+                .frame(height: 4)
+            Text(value)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(T.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width: 70, alignment: .trailing)
         }
     }
 }

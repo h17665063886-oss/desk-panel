@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var pageID: Int? = 0
     @State private var settledPage: Int = 0
     @State private var navOnRight = true
+    @Namespace private var navGlassNS
 
     // 滚动途中 scrollPosition 可能短暂为 nil，保留上一次落定页码，
     // 导航栏高亮才不会闪回第一页。
@@ -115,11 +116,16 @@ struct ContentView: View {
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(selected ? T.text : T.dim)
+                        .foregroundStyle(selected ? T.blue : T.dim)
                         .frame(width: 42, height: 46)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .background {
+                        if selected {
+                            navSelectionGlass()
+                        }
+                    }
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("navTab\(item.id)")
@@ -127,7 +133,7 @@ struct ContentView: View {
             }
             .padding(4)
             .glassPanel(28)
-            .animation(.easeOut(duration: 0.18), value: page)
+            .animation(.spring(response: 0.36, dampingFraction: 0.82), value: page)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("pageNavigationBar")
             .frame(maxWidth: .infinity, maxHeight: .infinity,
@@ -173,6 +179,23 @@ struct ContentView: View {
         settledPage = clamped
         withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
             pageID = clamped
+        }
+    }
+
+    /// 仿系统底部标签栏的滑动玻璃选中块：随页码在三个入口之间移动，并使用主题色高亮。
+    @ViewBuilder
+    private func navSelectionGlass() -> some View {
+        let shape = Capsule(style: .continuous)
+        if #available(iOS 26.0, *) {
+            shape
+                .fill(T.blue.opacity(0.14))
+                .glassEffect(.regular.tint(T.blue.opacity(0.28)).interactive(), in: shape)
+                .matchedGeometryEffect(id: "navSelectionGlass", in: navGlassNS)
+        } else {
+            shape
+                .fill(T.blue.opacity(0.16))
+                .overlay(shape.strokeBorder(T.blue.opacity(0.35), lineWidth: 1))
+                .matchedGeometryEffect(id: "navSelectionGlass", in: navGlassNS)
         }
     }
 }

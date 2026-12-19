@@ -35,6 +35,27 @@ struct CtlInfo: Decodable {
     }
 }
 
+// MARK: - 指标显示格式
+
+enum MetricFormat {
+    /// 字节速率拆分为数值 + 单位。达到 1 MB/s 后自动改用 MB/s，避免长数字挤压卡片。
+    static func rateParts(_ bytesPerSecond: Double) -> (value: String, unit: String) {
+        let bytes = max(0, bytesPerSecond)
+        if bytes >= 1_048_576 {
+            return (String(format: "%.1f", bytes / 1_048_576), "MB/s")
+        }
+        if bytes >= 1024 {
+            return (String(format: "%.0f", bytes / 1024), "KB/s")
+        }
+        return (String(format: "%.0f", bytes), "B/s")
+    }
+
+    static func rateText(_ bytesPerSecond: Double) -> String {
+        let parts = rateParts(bytesPerSecond)
+        return "\(parts.value) \(parts.unit)"
+    }
+}
+
 enum UI {
     /// 屏幕真实横竖屏（避免在 TabView 里被错误的 proposal 误导）
     static var forcedLandscape: Bool {

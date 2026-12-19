@@ -140,60 +140,50 @@ struct DashboardPage: View {
         .glassPanel(16)
     }
 
-    private func cardView(_ i: Int) -> AnyView {
-        let cpu = store.stats?.cpu ?? 0
-        let memPct = store.stats?.mem?.pct ?? 0
-        let diskPct = store.stats?.disk?.pct ?? 0
-        let rx = store.stats?.net?.rx ?? 0
-        let tx = store.stats?.net?.tx ?? 0
-        let batt = store.stats?.battery
+    @ViewBuilder
+    private func cardView(_ i: Int) -> some View {
         switch i {
         case 0:
-            return AnyView(StatCard(title: "CPU", value: String(format: "%.0f", cpu), unit: "%", accent: T.blue, progress: cpu / 100) {
+            // CPU 卡片只用折线图表达趋势，底部不再放百分比条。
+            StatCard(title: "CPU", value: String(format: "%.0f", store.stats?.cpu ?? 0), unit: "%", accent: T.blue) {
                 Sparkline(values: store.stats?.cpuHist ?? [], color: T.blue)
-            })
+            }
         case 1:
-            return AnyView(StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.mauve, progress: memPct / 100) {
+            let memPct = store.stats?.mem?.pct ?? 0
+            StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.mauve, progress: memPct / 100) {
                 Text(String(format: "%.1f / %.0f GB",
                             (store.stats?.mem?.used ?? 0) / 1_073_741_824,
                             (store.stats?.mem?.total ?? 0) / 1_073_741_824))
                     .font(.system(size: 12)).foregroundStyle(T.dim)
-            })
+            }
         case 2:
-            return AnyView(StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.peach, progress: diskPct / 100) {
+            let diskPct = store.stats?.disk?.pct ?? 0
+            StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.peach, progress: diskPct / 100) {
                 Text(String(format: "已用 %.0f · 剩 %.1f GB",
                             (store.stats?.disk?.used ?? 0) / 1_000_000_000,
                             (store.stats?.disk?.avail ?? 0) / 1_000_000_000))
                     .font(.system(size: 12)).foregroundStyle(T.dim)
-            })
+            }
         case 3:
-            let rp = rateParts(rx + tx)
-            return AnyView(StatCard(title: "网络", value: rp.0, unit: rp.1, accent: T.green, progress: nil) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer(minLength: 0)
-                    Sparkline(values: store.stats?.netHist ?? [], color: T.green, logScale: true)
-                        .frame(height: 14)
-                    Spacer(minLength: 0)
-                }
-            })
+            let netBytes = (store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)
+            let rate = MetricFormat.rateParts(netBytes)
+            // 网络与 CPU 一致：只保留折线趋势，不显示底部进度条。
+            StatCard(title: "网络", value: rate.value, unit: rate.unit, accent: T.green) {
+                Sparkline(values: store.stats?.netHist ?? [], color: T.green)
+            }
         case 4:
-            return AnyView(StatCard(title: "电池", value: "\(Int(batt?.pct ?? 0))", unit: "%", accent: T.pink, progress: (batt?.pct ?? 0) / 100) {
+            let batt = store.stats?.battery
+            StatCard(title: "电池", value: "\(Int(batt?.pct ?? 0))", unit: "%", accent: T.pink, progress: (batt?.pct ?? 0) / 100) {
                 Text(batt.map { ($0.ac ?? false) ? "已充满 · 外接电源" : ($0.status ?? "") } ?? "—")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
-            })
+            }
         default:
-            return AnyView(StatCard(title: "芯片", value: shortChip, unit: "", accent: T.sky, progress: nil) {
+            // 芯片卡片不再渲染 ProgressView（StatCard 在 progress == nil 时不显示进度条）。
+            StatCard(title: "芯片", value: shortChip, unit: "", accent: T.sky) {
                 Text("macOS \(store.stats?.osver ?? "—") · \(Int(((store.stats?.mem?.total ?? 0) / 1_073_741_824).rounded())) GB")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
-            })
+            }
         }
-    }
-
-    /// 把字节速率拆成「数字 + 单位」，让六张卡的数字与单位都落在同一列
-    private func rateParts(_ b: Double) -> (String, String) {
-        if b >= 1_048_576 { return (String(format: "%.1f", b / 1_048_576), "MB/s") }
-        if b >= 1024 { return (String(format: "%.0f", b / 1024), "KB/s") }
-        return (String(format: "%.0f", b), "B/s")
     }
 
     private var shortChip: String {
@@ -206,19 +196,20 @@ struct DashboardPage: View {
     private func grid(landscape: Bool, rowH: CGFloat?, width: CGFloat) -> some View {
         let h = rowH ?? (landscape ? 92 : 120)
         let cardW = max(60, (width - 10) / 2)
-        VStack(spacing: landscape ? 10 : 12) {
-            ForEach(0..<3, id: \.self) { r in
-                HStack(spacing: 10) {
-                    cardView(r * 2).frame(width: cardW, height: h)
-                    cardView(r * 2 + 1).frame(width: cardW, height: h)
-                }
+        Grid(horizontalSpacing: 10, verticalSpacing: landscape ? 10 : 12) {
+            GridRow {
+                cardView(0).frame(width: cardW, height: h)
+                cardView(1).frame(width: cardW, height: h)
+            }
+            GridRow {
+                cardView(2).frame(width: cardW, height: h)
+                cardView(3).frame(width: cardW, height: h)
+            }
+            GridRow {
+                cardView(4).frame(width: cardW, height: h)
+                cardView(5).frame(width: cardW, height: h)
             }
         }
-    }
-
-    private func fmtRate(_ v: Double) -> String {
-        if v >= 1_048_576 { return String(format: "%.1f MB", v / 1_048_576) }
-        if v >= 1024 { return String(format: "%.0f KB", v / 1024) }
-        return String(format: "%.0f B", v)
+        .frame(width: width, alignment: .leading)
     }
 }
