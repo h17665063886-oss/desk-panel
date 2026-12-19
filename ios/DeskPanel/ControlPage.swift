@@ -13,7 +13,7 @@ struct ControlPage: View {
     @State private var dragging = false
     @State private var lastLiveAt: Double = 0
     @State private var showPicker = false
-    /// 常用应用（最多 6 个）存 bundle id，用「|」拼接
+    /// 常用应用（最多 12 个）存 bundle id，用「|」拼接
     @AppStorage("quickBids") private var quickRaw = ""
 
     var body: some View {
@@ -25,29 +25,25 @@ struct ControlPage: View {
                 header(landscape: landscape)
 
                 if landscape {
-                    // 顶部状态栏下方直接铺开五个内容块，占满剩余高度；
-                    // 底边由 pagePadding 的底部内边距决定，与第一页保持一致。
+                    // 第一行保持控件原本的自然高度；
+                    // 第二行吃满剩余高度，底边仍由 pagePadding 与第一页对齐。
                     GeometryReader { inner in
                         let gap: CGFloat = 12
-                        let row2H = min(max(146, inner.size.height * 0.5),
-                                        max(120, inner.size.height - gap - 84))
-                        let row1H = max(84, inner.size.height - row2H - gap)
 
                         VStack(spacing: gap) {
                             HStack(alignment: .top, spacing: 14) {
-                                slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill", fill: true) { v in
+                                slider(title: "音量", value: $volume, icon: "speaker.wave.2.fill") { v in
                                     store.send(["t": "ctl", "id": "volume", "v": Int(v)])
                                 }
                                 .frame(maxWidth: .infinity)
 
-                                slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill", fill: true) { v in
+                                slider(title: "屏幕亮度", value: $brightness, icon: "sun.max.fill") { v in
                                     store.send(["t": "ctl", "id": "brightness", "v": Int(v / 100 * 100)])
                                 }
                                 .frame(maxWidth: .infinity)
 
-                                muteCard(fill: true).frame(width: 150)
+                                muteCard().frame(width: 150)
                             }
-                            .frame(height: row1H)
 
                             HStack(alignment: .top, spacing: 14) {
                                 quickApps(landscape: true, fill: true)
@@ -55,7 +51,7 @@ struct ControlPage: View {
                                 miniStats(fill: true)
                                     .frame(width: 300)
                             }
-                            .frame(height: row2H)
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                         .frame(width: inner.size.width, height: inner.size.height, alignment: .top)
                     }
@@ -95,23 +91,23 @@ struct ControlPage: View {
         }
     }
 
-    // MARK: 常用应用（最多 6 个，自定义）
+    // MARK: 常用应用（最多 12 个，自定义）
 
     private var quickBids: [String] {
         quickRaw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
     }
 
-    /// 已保存的按保存顺序展示；还没保存过就默认取应用列表前 6 个。
+    /// 已保存的按保存顺序展示；还没保存过就默认取应用列表前 12 个。
     private var quickAppsList: [AppItem] {
         let map = Dictionary(uniqueKeysWithValues: store.apps.map { ($0.bid, $0) })
         let picked = quickBids.compactMap { map[$0] }
-        return Array((picked.isEmpty ? Array(store.apps.prefix(6)) : picked).prefix(6))
+        return Array((picked.isEmpty ? Array(store.apps.prefix(12)) : picked).prefix(12))
     }
 
     private func quickApps(landscape: Bool, fill: Bool = false) -> some View {
         let cols = landscape ? 6 : 3
         let list = quickAppsList
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: landscape ? 6 : 10) {
             HStack(spacing: 6) {
                 Label("常用应用", systemImage: "square.grid.2x2.fill")
                     .font(.system(size: 12, weight: .medium))
@@ -132,43 +128,41 @@ struct ControlPage: View {
             }
 
             if landscape {
-                // 六格等分整行：每格 maxWidth 无限，左右留白自然一致
-                HStack(spacing: 0) {
-                    ForEach(0..<6, id: \.self) { i in
-                        Group {
-                            if i < list.count { quickSlot(list[i], landscape: true) }
-                            else { addSlot(true) }
-                        }
-                        .frame(maxWidth: .infinity)
+                // 横屏 12 个栏位：6 列 × 2 行，每格等宽居中。
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: cols),
+                          spacing: 6) {
+                    ForEach(0..<12, id: \.self) { i in
+                        if i < list.count { quickSlot(list[i], landscape: true) }
+                        else { addSlot(true) }
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 78)
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols), spacing: 10) {
-                    ForEach(0..<6, id: \.self) { i in
+                    ForEach(0..<12, id: \.self) { i in
                         if i < list.count { quickSlot(list[i], landscape: false) }
                         else { addSlot(false) }
                     }
                 }
             }
         }
-        .padding(14)
-        .frame(maxHeight: fill ? .infinity : nil)
+        .padding(.horizontal, 14)
+        .padding(.vertical, landscape ? 12 : 14)
+        .frame(maxHeight: fill ? .infinity : nil, alignment: .top)
         .glassPanel(20)
     }
 
     private func addSlot(_ landscape: Bool) -> some View {
         Button { showPicker = true } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: landscape ? 2 : 5) {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .foregroundStyle(T.overlay1)
-                    .frame(width: landscape ? 48 : 52, height: landscape ? 48 : 52)
+                    .frame(width: landscape ? 36 : 52, height: landscape ? 36 : 52)
                     .overlay(Image(systemName: "plus")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(T.faint))
-                Text("添加").font(.system(size: 9)).foregroundStyle(T.faint)
+                Text("添加").font(.system(size: landscape ? 8 : 9)).foregroundStyle(T.faint)
             }
         }
         .buttonStyle(.plain)
@@ -179,7 +173,7 @@ struct ControlPage: View {
             store.send(["t": "app", "bid": app.bid])
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: landscape ? 2 : 5) {
                 Group {
                     if let img = store.icons[app.bid] {
                         Image(uiImage: img).resizable().scaledToFit()
@@ -188,15 +182,15 @@ struct ControlPage: View {
                             .overlay(Image(systemName: "app.dashed").font(.system(size: 12)).foregroundStyle(T.faint))
                     }
                 }
-                .frame(width: landscape ? 48 : 52, height: landscape ? 48 : 52)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(width: landscape ? 36 : 52, height: landscape ? 36 : 52)
+                .clipShape(RoundedRectangle(cornerRadius: landscape ? 10 : 12, style: .continuous))
 
                 Text(app.name)
-                    .font(.system(size: landscape ? 8.5 : 9.5))
+                    .font(.system(size: landscape ? 8 : 9.5))
                     .foregroundStyle(T.text.opacity(0.9))
                     .multilineTextAlignment(.center)
                     .lineLimit(landscape ? 2 : 1)
-                    .frame(height: landscape ? 22 : 12, alignment: .top)
+                    .frame(height: landscape ? 18 : 12, alignment: .top)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -289,30 +283,89 @@ struct ControlPage: View {
     @ViewBuilder
     private func miniStats(fill: Bool = false) -> some View {
         let netBytes = (store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)
-        VStack(spacing: 8) {
-            miniRow("CPU", "\(Int(store.stats?.cpu ?? 0))%", (store.stats?.cpu ?? 0) / 100, T.blue)
-            miniRow("内存", "\(Int(store.stats?.mem?.pct ?? 0))%", (store.stats?.mem?.pct ?? 0) / 100, T.mauve)
-            miniRow("网络", MetricFormat.rateText(netBytes), min(netBytes / 5_000_000, 1), T.green)
+        let cpu = store.stats?.cpu ?? 0
+        let mem = store.stats?.mem?.pct ?? 0
+        let batt = store.stats?.battery?.pct ?? 0
+        let rate = MetricFormat.rateParts(netBytes)
+
+        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow {
+                MetricRing(title: "CPU", value: "\(Int(cpu))%", progress: cpu / 100, color: T.blue)
+                MetricRing(title: "内存", value: "\(Int(mem))%", progress: mem / 100, color: T.mauve)
+            }
+            GridRow {
+                MetricRing(title: "网络", value: rate.value, unit: rate.unit,
+                           progress: min(netBytes / 5_000_000, 1), color: T.green)
+                MetricRing(title: "电量", value: "\(Int(batt))%", progress: batt / 100, color: T.pink)
+            }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
+        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil, alignment: .center)
         .glassPanel(20)
     }
+}
 
-    private func miniRow(_ label: String, _ value: String, _ pct: Double, _ color: Color) -> some View {
-        HStack(spacing: 8) {
-            Text(label).font(.system(size: 11.5)).foregroundStyle(T.dim).frame(width: 34, alignment: .leading)
-            ProgressView(value: min(max(pct, 0), 1))
-                .progressViewStyle(.linear)
-                .tint(color)
-                .frame(height: 4)
-            Text(value)
-                .font(.system(size: 11.5))
-                .monospacedDigit()
-                .foregroundStyle(T.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(width: 70, alignment: .trailing)
+// MARK: - 圆环指标
+
+/// 点阵圆环：激活圆弧使用第一页对应指标的强调色，未激活点为中性色。
+/// 圆环中心显示数据名称与放大的数值（速率拆成数值 + 小单位）。
+private struct MetricRing: View {
+    let title: String
+    let value: String
+    var unit: String? = nil
+    let progress: Double
+    let color: Color
+
+    private let size: CGFloat = 68
+    private let dotCount = 32
+    private let dotSize: CGFloat = 2.9
+
+    private var clampedProgress: Double {
+        min(max(progress, 0), 1)
+    }
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<dotCount, id: \.self) { i in
+                let active = Double(i) / Double(dotCount) < clampedProgress
+                Circle()
+                    .fill(active ? color : T.overlay1.opacity(0.65))
+                    .frame(width: dotSize, height: dotSize)
+                    .offset(y: -(size - dotSize) / 2)
+                    .rotationEffect(.degrees(Double(i) / Double(dotCount) * 360))
+            }
+
+            VStack(spacing: 0) {
+                Text(title)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(T.dim)
+                    .lineLimit(1)
+                if let unit {
+                    HStack(alignment: .firstTextBaseline, spacing: 1.5) {
+                        Text(value)
+                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(T.text)
+                        Text(unit)
+                            .font(.system(size: 8, weight: .medium))
+                            .foregroundStyle(T.dim)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                } else {
+                    Text(value)
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(T.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                }
+            }
+            .frame(maxWidth: size - 16)
         }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(unit.map { "\(value) \($0)" } ?? value)
     }
 }

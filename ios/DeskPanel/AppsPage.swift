@@ -70,7 +70,7 @@ struct AppsPage: View {
     }
 }
 
-// MARK: - 常用应用选择器（最多 6 个）
+// MARK: - 常用应用选择器（最多 12 个）
 
 struct QuickAppPicker: View {
     @ObservedObject var store: PanelStore
@@ -80,7 +80,7 @@ struct QuickAppPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var picked: [String] = []
 
-    private let maxCount = 6
+    private let maxCount = 12
 
     var body: some View {
         NavigationStack {
