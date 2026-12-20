@@ -158,6 +158,9 @@ install -m 755 "$NODE_BIN" "$SVC_DIR/node"
 install -m 644 "$REPO_DIR/server.mjs" "$SVC_DIR/server.mjs"
 rsync -a --exclude 'node_modules' --exclude '.DS_Store' "$REPO_DIR/tools/" "$SVC_DIR/tools/"
 rsync -a --exclude '.DS_Store' "$REPO_DIR/lyrics/" "$SVC_DIR/lyrics/"
+if [[ -f "$REPO_DIR/tools/mediaremote-adapter/LICENSE" ]]; then
+  install -m 644 "$REPO_DIR/tools/mediaremote-adapter/LICENSE" "$SVC_DIR/licenses/MediaRemoteAdapter-LICENSE.txt"
+fi
 install -m 644 "$README_SRC" "$SVC_DIR/README.md"
 
 cat > "$SVC_DIR/licenses/Node.js-NOTICE.txt" <<EOF

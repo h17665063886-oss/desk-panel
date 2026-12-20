@@ -44,7 +44,10 @@ struct PlayerPage: View {
         return (m?.title ?? "") != t.name
     }
 
-    private var shownTitle: String { simOn ? (simTrack?.name ?? "未在播放") : (m?.title ?? "未在播放") }
+    private var shownTitle: String {
+        let title = simOn ? (simTrack?.name ?? "") : (m?.title ?? "")
+        return title.isEmpty ? "未在播放" : title
+    }
     private var shownArtist: String { simOn ? (simTrack?.artist ?? "") : (m?.artist ?? "") }
     private var shownDur: Double { simOn ? (simTrack?.dur ?? 0) : (m?.dur ?? 0) }
     private var shownPos: Double { simOn ? 0 : playPos }
@@ -61,11 +64,8 @@ struct PlayerPage: View {
         return store.artwork
     }
 
-    private var lyrics: [String] {
-        if simOn { return [] }
-        let raw = (store.media?.lyrics?.isEmpty == false ? store.media?.lyrics : m?.lyrics) ?? ""
-        guard !raw.isEmpty else { return [] }
-        return raw.split(separator: "\n").map(String.init)
+    private var hasTrackInfo: Bool {
+        simOn || !((m?.title ?? "").isEmpty)
     }
 
     var body: some View {
@@ -203,28 +203,26 @@ struct PlayerPage: View {
                 .font(.system(size: 22, weight: .semibold))
                 .lineLimit(2)
                 .foregroundStyle(T.text)
-            Text(shownArtist)
-                .font(.system(size: 13))
-                .foregroundStyle(T.dim)
-            Text((shownPlaying ? "播放中" : "已暂停") + subtitle)
-                .font(.system(size: 11.5))
-                .foregroundStyle(T.faint)
-            if !lyrics.isEmpty {
-                threeLineLyrics
-                    .padding(.top, 8)
+            if hasTrackInfo {
+                Text(shownArtist)
+                    .font(.system(size: 13))
+                    .foregroundStyle(T.dim)
+                Text((shownPlaying ? "播放中" : "已暂停") + subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(T.faint)
             }
         }
     }
 
     private var subtitle: String {
-        // 酷狗没有把播放列表同步过来，不能复用 Apple Music 的「播放列表 · 第 x / y 首」
-        if m?.src == "kugou" {
-            return " · " + (m?.pname ?? "酷狗音乐")
+        if let p = store.playlist, let tracks = p.tracks, tracks.count > 0 {
+            let idx = currentIndex(in: tracks) + 1
+            let name = p.name ?? p.list ?? "播放列表"
+            return " · \(name) · 第 \(idx) / \(tracks.count) 首"
         }
-        guard let p = store.playlist, let tracks = p.tracks, tracks.count > 0 else { return "" }
-        let idx = currentIndex(in: tracks) + 1
-        let name = p.name ?? p.list ?? "播放列表"
-        return " · \(name) · 第 \(idx) / \(tracks.count) 首"
+        // 播放器不公开队列时，只显示当前播放器名称。
+        if let pn = m?.pname, !pn.isEmpty { return " · \(pn)" }
+        return ""
     }
 
     private func currentIndex(in tracks: [Track]) -> Int {
@@ -259,17 +257,6 @@ struct PlayerPage: View {
             }
         }
         store.send(["cmd": dir > 0 ? "next" : "prev"])
-    }
-
-    private var threeLineLyrics: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(lyrics.prefix(3).enumerated()), id: \.offset) { i, line in
-                Text(line)
-                    .font(.system(size: i == 0 ? 13 : 12, weight: i == 0 ? .medium : .regular))
-                    .foregroundStyle(i == 0 ? T.text : T.faint)
-                    .lineLimit(1)
-            }
-        }
     }
 
     private var progress: some View {

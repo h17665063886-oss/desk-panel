@@ -153,48 +153,42 @@ struct ControlPage: View {
     }
 
     private func addSlot(_ landscape: Bool) -> some View {
-        Button { showPicker = true } label: {
-            VStack(spacing: landscape ? 2 : 5) {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    .foregroundStyle(T.overlay1)
-                    .frame(width: landscape ? 36 : 52, height: landscape ? 36 : 52)
-                    .overlay(Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(T.faint))
-                Text("添加").font(.system(size: landscape ? 8 : 9)).foregroundStyle(T.faint)
-            }
+        let side: CGFloat = landscape ? 54 : 64
+        return Button { showPicker = true } label: {
+            RoundedRectangle(cornerRadius: side * 0.23, style: .continuous)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .foregroundStyle(T.overlay1)
+                .frame(width: side, height: side)
+                .overlay(Image(systemName: "plus")
+                    .font(.system(size: landscape ? 18 : 22, weight: .semibold))
+                    .foregroundStyle(T.faint))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("添加常用应用")
     }
 
     private func quickSlot(_ app: AppItem, landscape: Bool) -> some View {
-        Button {
+        let side: CGFloat = landscape ? 54 : 64
+        let radius = side * 0.23
+        return Button {
             store.send(["t": "app", "bid": app.bid])
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
-            VStack(spacing: landscape ? 2 : 5) {
-                Group {
-                    if let img = store.icons[app.bid] {
-                        Image(uiImage: img).resizable().scaledToFit()
-                    } else {
-                        RoundedRectangle(cornerRadius: 10).fill(T.surface0.opacity(0.75))
-                            .overlay(Image(systemName: "app.dashed").font(.system(size: 12)).foregroundStyle(T.faint))
-                    }
+            Group {
+                if let img = store.icons[app.bid] {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: radius).fill(T.surface0.opacity(0.75))
+                        .overlay(Image(systemName: "app.dashed")
+                            .font(.system(size: landscape ? 16 : 19))
+                            .foregroundStyle(T.faint))
                 }
-                .frame(width: landscape ? 36 : 52, height: landscape ? 36 : 52)
-                .clipShape(RoundedRectangle(cornerRadius: landscape ? 10 : 12, style: .continuous))
-
-                Text(app.name)
-                    .font(.system(size: landscape ? 8 : 9.5))
-                    .foregroundStyle(T.text.opacity(0.9))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(landscape ? 2 : 1)
-                    .frame(height: landscape ? 18 : 12, alignment: .top)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(app.name)
     }
 
     /// 拖动过程中就连续发给 Mac（约 8 次/秒），而不是等松手才发一次。

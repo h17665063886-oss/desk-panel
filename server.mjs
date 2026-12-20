@@ -42,6 +42,16 @@ const runFile = (file, args, timeout = 4000) => new Promise((resolve) => {
     (err, stdout) => resolve(err ? '' : String(stdout || '')));
 });
 
+const runFileStatus = (file, args, timeout = 4000) => new Promise((resolve) => {
+  execFile(file, args, { timeout, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LANG: 'C' } },
+    (err, stdout, stderr) => resolve({
+      ok: !err,
+      code: err && typeof err.code === 'number' ? err.code : (err ? -1 : 0),
+      stdout: String(stdout || ''),
+      stderr: String(stderr || ''),
+    }));
+});
+
 /* ---------- CPU via os.cpus() deltas (no subprocess) ---------- */
 let prevTimes = os.cpus().map((c) => ({ ...c.times }));
 function sampleCpu() {
@@ -168,6 +178,16 @@ const FFMPEG = process.env.FFMPEG
 let musicArtKey = '';
 let musicDbg = '';
 let lastCmdAt = 0;
+// macOS 26+ 下无签名进程直接 dlopen MediaRemote 读不到数据；
+// 由系统已授权的 /usr/bin/perl 加载 vendored 的 MediaRemoteAdapter.framework。
+const MRA_DIR = path.join(__dirname, 'tools', 'mediaremote-adapter');
+const MRA_SCRIPT = path.join(MRA_DIR, 'mediaremote-adapter.pl');
+const MRA_FWK = path.join(MRA_DIR, 'MediaRemoteAdapter.framework');
+const MRA_PERL = '/usr/bin/perl';
+let mraWarned = '';
+let mraArtKey = '';
+let mraArtTries = 0;
+let mraArtNextAt = 0;
 
 // Apple Music 走 AppleScript：macOS 26 之后 MediaRemote 对无签名的第三方进程返回
 // "Operation not permitted"，读不到任何 now-playing 数据，只有 AppleScript 这条路还能用。
@@ -184,18 +204,13 @@ const MUSIC_INFO = [
   '  set al to (album of t) as text',
   '  set du to (duration of t) as integer',
   '  set po to (player position) as real',
-  '  set ly to ""',
-  '  try',
-  '    set lyRaw to lyrics of t',
-  '    if class of lyRaw is text then set ly to lyRaw',
-  '  end try',
   '  set lo to ""',
   '  try',
   '    set lo to POSIX path of (location of t)',
   '  on error',
   '    set lo to ""',
   '  end try',
-  '  return ((player state as string) & D & nm & D & ar & D & al & D & du & D & po & D & lo & D & ly)',
+  '  return ((player state as string) & D & nm & D & ar & D & al & D & du & D & po & D & lo)',
   'end tell',
 ].join('\n');
 const MUSIC_SCRIPT = path.join(os.tmpdir(), 'deskpanel-music.applescript');
@@ -465,10 +480,164 @@ async function artFromAppleScript(key) {
 }
 
 
+function clearMediaState() {
+  const had = !!state.media || !!artDataUri || !!artBlurUri || !!artHashDone;
+  state.media = null;
+  mediaKey = '';
+  mraArtKey = ''; mraArtTries = 0; mraArtNextAt = 0;
+  artDataUri = ''; artBlurUri = ''; artHashDone = ''; musicArtKey = '';
+  lyricsCache.key = ''; lyricsCache.text = ''; lyricsCache.lines = []; lyricsCache.kind = 'none';
+  if (had) mediaRev += 1;
+  if (observedPlaylist.tracks.length) {
+    observedPlaylist.tracks = [];
+    observedPlaylist.cur = null;
+    observedPlaylist.name = '';
+    observedPlaylist.at = Date.now();
+    observedPlaylist.rev += 1;
+  }
+}
+
+function playerNameFor(bid, parent) {
+  const ids = new Set([bid, parent].filter(Boolean));
+  if (ids.has('com.apple.Music')) return 'Apple Music';
+  if (Array.isArray(apps.list)) {
+    const hit = apps.list.find((a) => ids.has(a.bid));
+    if (hit && hit.name) return hit.name;
+  }
+  const raw = parent || bid || '';
+  if (!raw) return '系统播放器';
+  return raw.split('.').pop().replace(/^./, (c) => c.toUpperCase());
+}
+
+function mraReady() {
+  try {
+    return fs.existsSync(MRA_SCRIPT) && fs.existsSync(path.join(MRA_FWK, 'MediaRemoteAdapter'));
+  } catch { return false; }
+}
+
+async function mraExec(args, timeout = 2500) {
+  if (!mraReady()) return null;
+  return await runFileStatus(MRA_PERL, [MRA_SCRIPT, MRA_FWK, ...args], timeout);
+}
+
+function mraParse(r) {
+  if (!r) return null;
+  if (!r.ok) {
+    const err = String(r.stderr || '').trim().split('\n')[0].slice(0, 160);
+    if (err && err !== mraWarned) {
+      mraWarned = err;
+      console.log('[media] MediaRemote 适配器：' + err);
+    }
+    return null;
+  }
+  const raw = String(r.stdout || '').trim();
+  if (!raw) return null;
+  let j;
+  try { j = JSON.parse(raw); } catch { return null; }
+  if (Array.isArray(j)) return j.find((x) => x && x.title) || j[0] || null;
+  return j && typeof j === 'object' ? j : null;
+}
+
+async function mraGet(artwork = false, bundleId = '') {
+  const args = ['get', '--now'];
+  if (!artwork) args.push('--no-artwork');
+  if (bundleId) args.push('--bundle-id=' + bundleId);
+  return mraParse(await mraExec(args, artwork ? 4500 : 2500));
+}
+
+async function mraCommand(cmd) {
+  if (cmd === 'restart') {
+    const r = await mraExec(['seek', '0'], 3000);
+    return !!(r && r.ok);
+  }
+  const id = { play: 0, pause: 1, toggle: 2, playpause: 2, next: 4, prev: 5 }[cmd];
+  if (id === undefined) return false;
+  const r = await mraExec(['send', String(id)], 3000);
+  return !!(r && r.ok);
+}
+
+async function mraArtHash(d) {
+  if (!d || !d.artworkData) return '';
+  let buf;
+  try { buf = Buffer.from(String(d.artworkData), 'base64'); } catch { return ''; }
+  if (!buf || buf.length < 64 || !sniffImage(buf)) return '';
+  try { fs.mkdirSync(ART_DIR, { recursive: true }); } catch { /* ignore */ }
+  const hash = fnv(buf.subarray(0, Math.min(buf.length, 16384)).toString('base64') + '|' + buf.length);
+  const file = path.join(ART_DIR, hash + '.img');
+  try { if (!fs.existsSync(file)) fs.writeFileSync(file, buf); } catch { return ''; }
+  return hash;
+}
+
+async function sampleMra(startedAt) {
+  const d = await mraGet(false);
+  if (!d || !String(d.title || '').trim()) return false;
+  if (startedAt < lastCmdAt) return true; // 指令之前发起的旧采样，直接丢弃
+  const title = String(d.title || '').trim();
+  const artist = String(d.artist || '');
+  const album = String(d.album || '');
+  const bundle = String(d.bundleIdentifier || '');
+  const parent = String(d.parentApplicationBundleIdentifier || '');
+  const isMusic = bundle === 'com.apple.Music' || parent === 'com.apple.Music';
+  const pname = playerNameFor(bundle, parent);
+  const key = ['mra', parent || bundle, title, artist, album].join('|');
+  const dur = Number(d.duration) || 0;
+  const pos = Number(d.elapsedTimeNow ?? d.elapsedTime ?? 0) || 0;
+  const rate = Number(d.playbackRate) || 0;
+  // 少数播放器在暂停后仍把系统播放态报为 playing，但会把 playbackRate 归零。
+  const playing = !!d.playing && !(rate === 0 && Object.prototype.hasOwnProperty.call(d, 'playbackRate'));
+  let newTrack = false;
+
+  if (key !== mediaKey) {
+    mediaKey = key;
+    mediaRev += 1;
+    newTrack = true;
+    mraArtKey = ''; mraArtTries = 0; mraArtNextAt = 0;
+    artHashDone = ''; artDataUri = ''; artBlurUri = '';
+    lyricsCache.key = key; lyricsCache.text = ''; lyricsCache.lines = []; lyricsCache.kind = 'none';
+  }
+
+  // 封面只在换歌时取一次（带 artwork 的调用会多传几百 KB）；失败最多重试两次。
+  if (mraArtKey !== key && mraArtTries < 2 && Date.now() >= mraArtNextAt) {
+    const rich = await mraGet(true, parent || bundle);
+    const hash = await mraArtHash(rich);
+    if (hash) {
+      await artToDataUri(hash);
+      if (artHashDone === hash) {
+        mraArtKey = key;
+        mraArtTries = 0;
+        mediaRev += 1;
+      } else {
+        mraArtTries += 1;
+        mraArtNextAt = Date.now() + 8000;
+      }
+    } else {
+      mraArtTries += 1;
+      mraArtNextAt = Date.now() + 8000;
+      if (!artHashDone) { artDataUri = ''; artBlurUri = ''; }
+    }
+  }
+
+  state.media = {
+    playing, title, artist, album, dur, pos,
+    rate: playing ? (rate || 1) : rate,
+    rev: mediaRev,
+    ts: Date.now(),
+    src: isMusic ? 'music' : 'mediaremote',
+    pname,
+    bid: bundle,
+    parentBid: parent,
+  };
+  if (!isMusic) observedTrack(d);
+  if (newTrack) setTimeout(() => { prefetchCovers().catch(() => {}); }, 1200);
+  return true;
+}
+
 async function sampleMedia() {
-  // 刚刚执行过控制指令时，晚到的旧采样会把界面“翻回去”，所以丢弃指令之前就发起的采样
   const startedAt = Date.now();
-  // 1) Apple Music：AppleScript 是这台机器上唯一还能读到曲目 / 进度 / 歌词 / 封面的通道
+  // 1) 通用系统 Now Playing 通道：任何向 macOS 上报 Now Playing 的播放器都可读。
+  if (mraReady() && await sampleMra(startedAt)) return;
+
+  // 2) Apple Music 兼容回退：适配器不可用或读不到时仍走 AppleScript。
   const musicPid = (await run('pgrep -x Music')).trim();
   if (!musicPid && musicDbg !== 'nopid') { musicDbg = 'nopid'; console.log('[music] pgrep 找不到 Music 进程'); }
   if (musicPid) {
@@ -477,7 +646,7 @@ async function sampleMedia() {
     if (!t && musicDbg !== 'empty') { musicDbg = 'empty'; console.log('[music] AppleScript 返回空（脚本 ' + MUSIC_SCRIPT + '）'); }
     if (t && musicDbg !== 'ok') { musicDbg = 'ok'; console.log('[music] AppleScript 通道正常：' + t.split('\x1e')[0]); }
     if (t && t !== 'stopped') {
-      if (startedAt < lastCmdAt) return;   // 采样开始早于最后一次点击 → 数据已过期，不要覆盖
+      if (startedAt < lastCmdAt) return;
       const p = t.split('\x1e');
       const st = (p[0] || '').trim();
       const title = (p[1] || '').trim();
@@ -486,14 +655,11 @@ async function sampleMedia() {
       const dur = Number(p[4]) || 0;
       const pos = Number(p[5]) || 0;
       const file = (p[6] || '').trim();
-      let lyricText = (p.slice(7).join('\x1e') || '').trim();
-      if (/^missing value$/i.test(lyricText)) lyricText = '';
       const key = ['music', title, artist, album].join('|');
       if (key !== mediaKey) {
         mediaKey = key;
-        artBlurUri = '';   // 换歌先清掉上一首的模糊背景
-        // 歌词与封面都在同一次 rev 里推出去，避免「先出歌名、两秒后才出封面」
-        await loadLyrics(key, title, artist, dur, lyricText);
+        artBlurUri = ''; artDataUri = ''; artHashDone = '';
+        lyricsCache.key = key; lyricsCache.text = ''; lyricsCache.lines = []; lyricsCache.kind = 'none';
         if (file) await artFromTrack(key, file);
         else await artFromAppleScript(key);
         mediaRev += 1;
@@ -507,39 +673,58 @@ async function sampleMedia() {
         rev: mediaRev,
         ts: Date.now(),
         src: 'music',
+        pname: 'Apple Music',
+        bid: 'com.apple.Music',
       };
       return;
     }
   }
 
-  // 2) 其它播放器：MediaRemote（macOS 26+ 对无签名进程基本都会拒绝，返回空）
+  // 3) 旧 nowplaying 二进制回退（老系统 / 适配器不可用时）。
   const raw = await runFile(NP, ['info', ART_DIR]);
-  if (!raw) return;
-  let d;
-  try { d = JSON.parse(raw); } catch { return; }
-  if (!d.ok) { state.media = null; return; }
-  const key = ['mediaremote', d.title, d.artist, d.album].join('|');
-  if (d.title && key !== mediaKey) {
-    mediaKey = key;
-    await loadLyrics(key, d.title, d.artist, d.duration);
-    await artToDataUri(d.art || '');
-    mediaRev += 1;
-  } else if (d.art && d.art !== artHashDone) {
-    await artToDataUri(d.art);
-    mediaRev += 1;
+  if (raw) {
+    let d;
+    try { d = JSON.parse(raw); } catch { d = null; }
+    if (d && d.ok && d.title) {
+      if (startedAt < lastCmdAt) return;
+      const title = String(d.title || '');
+      const artist = String(d.artist || '');
+      const album = String(d.album || '');
+      const key = ['nowplaying', d.bundleId || d.appName || '', title, artist, album].join('|');
+      if (key !== mediaKey) {
+        mediaKey = key;
+        artBlurUri = ''; artDataUri = ''; artHashDone = '';
+        lyricsCache.key = key; lyricsCache.text = ''; lyricsCache.lines = []; lyricsCache.kind = 'none';
+        await artToDataUri(d.art || '');
+        mediaRev += 1;
+      } else if (d.art && d.art !== artHashDone) {
+        await artToDataUri(d.art);
+        mediaRev += 1;
+      }
+      const isMusic = d.bundleId === 'com.apple.Music';
+      let pn = playerNameFor(d.bundleId || '', '');
+      if (d.appName) pn = d.appName;
+      state.media = {
+        playing: !!d.playing,
+        title, artist, album,
+        dur: d.duration || 0,
+        pos: d.elapsed || 0,
+        rate: d.rate || 0,
+        rev: mediaRev,
+        ts: Date.now(),
+        src: isMusic ? 'music' : 'mediaremote',
+        pname: pn,
+      };
+      if (!isMusic) observedTrack({
+        uniqueIdentifier: d.uniqueId,
+        totalQueueCount: d.queueCount || 0,
+        queueIndex: d.queueIndex || 0,
+      });
+      return;
+    }
   }
-  state.media = {
-    playing: !!d.playing,
-    title: d.title || '',
-    artist: d.artist || '',
-    album: d.album || '',
-    dur: d.duration || 0,
-    pos: d.elapsed || 0,
-    rate: d.rate || 0,
-    rev: mediaRev,
-    ts: Date.now(),
-    src: 'mediaremote',
-  };
+  if (startedAt < lastCmdAt) return;
+  clearMediaState();
 }
 
 async function sampleChip() {
@@ -814,6 +999,80 @@ let plSig = '';
 let plTarget = '';
 let plNames = [];
 let plScanning = false;
+
+// 除 Apple Music 外，系统不公开其他播放器的私有播放队列。
+// 对这类播放器保留当前会话里观察到的曲目顺序，作为「播放列表」的降级数据。
+const observedPlaylist = { rev: 0, name: '', tracks: [], cur: null, shuffle: false, repeat: 'off', at: 0 };
+let observedOwner = '';
+let plOutRev = 0;
+let plOutSig = null;
+
+function observedTrack(raw) {
+  const md = state.media;
+  if (!md || !md.title) return;
+  const owner = [md.parentBid || md.bid || '', md.pname || ''].join('|');
+  const pid = String(raw.uniqueIdentifier || raw.contentItemIdentifier
+    || fnv([md.title, md.artist, md.album].join('|')));
+  const track = {
+    pid,
+    name: md.title || '',
+    artist: md.artist || '',
+    album: md.album || '',
+    dur: Number(md.dur) || 0,
+  };
+  if (owner !== observedOwner) {
+    observedOwner = owner;
+    observedPlaylist.tracks = [];
+    observedPlaylist.rev += 1;
+  }
+  let idx = observedPlaylist.tracks.findIndex((t) => t.pid === pid);
+  if (idx < 0) {
+    // 部分播放器暂停/继续时会给同一首歌换一个新的内容标识，按元数据复用旧记录。
+    idx = observedPlaylist.tracks.findIndex((t) =>
+      t.name === track.name && (t.artist || '') === track.artist && (t.album || '') === track.album);
+  }
+  if (idx < 0) {
+    observedPlaylist.tracks.push(track);
+    if (observedPlaylist.tracks.length > 100) observedPlaylist.tracks.shift();
+    idx = observedPlaylist.tracks.length - 1;
+  } else {
+    observedPlaylist.tracks[idx] = track;
+  }
+  observedPlaylist.name = (md.pname ? md.pname + ' · ' : '') + '播放记录';
+  observedPlaylist.cur = { pid, index: idx };
+  observedPlaylist.at = Date.now();
+  observedPlaylist.rev += 1;
+}
+
+function playlistPayload() {
+  const md = state.media;
+  let view = null;
+  if (md && md.title) {
+    if (md.src === 'music') view = playlist.tracks.length ? playlist : null;
+    else if (observedPlaylist.tracks.length) view = observedPlaylist;
+  }
+  if (!view) view = { name: '', tracks: [], cur: null, shuffle: false, repeat: 'off', at: 0 };
+  const sig = [
+    view.name || '',
+    view.cur && view.cur.index !== undefined ? view.cur.index : -1,
+    view.shuffle ? 1 : 0,
+    view.repeat || 'off',
+    (view.tracks || []).map((t) => [t.pid, t.name, t.artist || ''].join('\x1f')).join('\x1e'),
+  ].join('|');
+  if (sig !== plOutSig) {
+    plOutSig = sig;
+    plOutRev += 1;
+  }
+  return {
+    rev: plOutRev,
+    list: view.name || '',
+    at: view.at || 0,
+    cur: view.cur,
+    shuffle: !!view.shuffle,
+    repeat: view.repeat || 'off',
+    tracks: view.tracks || [],
+  };
+}
 
 const normKey = (s) => String(s || '').toLowerCase()
   .replace(/[\s\u3000]+/g, '')
@@ -1272,15 +1531,7 @@ const server = http.createServer((req, res) => {
     return res.end(body);
   }
   if (u.pathname === '/api/playlist') {
-    const body = JSON.stringify({
-      rev: playlist.rev,
-      list: playlist.name,
-      at: playlist.at,
-      cur: playlist.cur,
-      shuffle: playlist.shuffle,
-      repeat: playlist.repeat,
-      tracks: playlist.tracks,
-    });
+    const body = JSON.stringify(playlistPayload());
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(body);
   }
@@ -1373,10 +1624,14 @@ const server = http.createServer((req, res) => {
         return;
       }
       if (ok) {
-        const musicOn = (await run('pgrep -x Music')).trim();
-        const AS = { play: 'play', pause: 'pause', toggle: 'playpause', playpause: 'playpause', next: 'next track', prev: 'previous track', restart: 'set player position to 0' };
-        if (musicOn) await runFile(OSA, ['-e', 'tell application "Music" to ' + AS[cmd]], 4000);
-        else await runFile(NP, ['cmd', cmd]);
+        let sent = false;
+        if (mraReady()) sent = await mraCommand(cmd);
+        if (!sent) {
+          const musicOn = (await run('pgrep -x Music')).trim();
+          const AS = { play: 'play', pause: 'pause', toggle: 'playpause', playpause: 'playpause', next: 'next track', prev: 'previous track', restart: 'set player position to 0' };
+          if (musicOn) await runFile(OSA, ['-e', 'tell application "Music" to ' + AS[cmd]], 4000);
+          else await runFile(NP, ['cmd', cmd]);
+        }
         // 乐观更新：下一次推给手机的数据立刻带上新的播放状态，手机端不用等系统回读
         lastCmdAt = Date.now();
         if (state.media) {

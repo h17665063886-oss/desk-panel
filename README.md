@@ -13,7 +13,7 @@ iPhone 端是原生 SwiftUI App；Mac 端包含本地服务、数据线同步桥
 - **数据看板**：大号时钟、Mac 型号、CPU 曲线、内存、硬盘、网络速率、电池、芯片与系统；六张液态玻璃数据卡展示实时状态，系统控制页四枚噪点圆环同步展示 CPU、内存、网络、电量。
 - **横屏显示**：iPhone 端固定为横屏（支持左右横屏旋转），不会进入竖屏模式。
 - **全局翻页与侧边导航**：数据看板、播放页与系统控制三页支持在屏幕任意位置上下滑动切换，使用分页吸附与控制中心式缩放、淡入淡出过渡；右侧固定玻璃导航栏（看板 / 播放 / 控制）可点按直达任意页，翻页时导航栏保持固定。
-- **播放页**：当前曲目、封面、歌词、进度与播放控制；左右滑动切歌。
+- **播放页**：当前曲目、艺人、封面、进度与播放控制；读取 macOS 系统 Now Playing 信息，兼容会向系统上报媒体信息的任意播放器；Apple Music 可同步完整播放列表，其它播放器显示本次会话已播放过的曲目记录。不显示歌词。
 - **系统控制**：真实调节 Mac 的音量、屏幕亮度和静音；数据线直连时控制往返约十余毫秒（偶发几十毫秒），Mac 端变化约百毫秒内同步回手机；同一网络模式约 2 秒内同步；支持最多 12 个常用应用快捷启动（横屏 6×2、竖屏 3 列）。
 - **连接方式**：默认走数据线 TCP 直连（usbmuxd → App 内 127.0.0.1:8788），直连不可用时自动回退到 Documents JSON 文件通道；断开超过约 12 秒自动显示「未连接」；也可切换「同一网络」HTTP 直连。
 - **独立桌面 App**：启动即打开实时概览窗口，同时保留菜单栏入口；作为普通前台 App 出现在 Dock、Cmd+Tab 与前台调度（Stage Manager）中，拥有自己的舞台与焦点。
@@ -156,7 +156,8 @@ Mac 服务会回读系统的真实音量、亮度和静音状态，并至少每 
 │   ├── mediactl                # 常驻原生控制助手（CoreAudio 音量/静音 + DisplayServices 亮度）
 │   ├── mediactl.swift
 │   ├── brightness              # Mac 屏幕亮度读写工具（含 .swift 源码）
-│   └── nowplaying              # 读取系统 Now Playing（含 .swift 源码）
+│   ├── nowplaying              # 旧版 MediaRemote 读取工具（含 .swift 源码，兼容回退）
+│   └── mediaremote-adapter/    # 通用 MediaRemote 适配器（perl + framework）
 ├── ios/                        # SwiftUI iPhone App 工程、安装/重签脚本
 ├── macos/                      # 桌面 App 源码、Info.plist 与说明
 ├── packaging/                  # pkg / DMG / IPA 打包脚本
@@ -240,11 +241,11 @@ rm -rf "/Applications/AXIOM 桌搭监控台.app"
 
 `~/Library/Application Support/deskpanel/` 保存 UDID 等本地配置，可按需保留或删除。
 
-## 音乐与歌词
+## 媒体播放信息
 
-目前以 Apple Music 的实时播放信息与控制为主；其它播放器仅在系统 Now Playing 可读时作为兜底。方案已移除对酷狗本地配置/封面的读取与自动拉起。后续可继续补充其它播放器的歌曲同步方案。
+桌面端通过 `tools/mediaremote-adapter/` 内的适配器读取 macOS 系统 Now Playing 信息（由 `/usr/bin/perl` 加载 `MediaRemoteAdapter.framework`），因此不限定播放器：只要播放器向系统上报曲名/艺人/封面/播放状态，就会显示并同步到手机，控制按钮也通过同一通道发送。Apple Music 仍保留 AppleScript 回退，并可读取完整播放列表；其它播放器不提供队列时，面板显示本次会话按顺序观察到的播放记录（最多 100 首、同一播放器内去重），仅作为降级列表。完全不上报 Now Playing 的播放器无法读取曲目信息，面板显示「未在播放」，播放列表为空。
 
-歌词优先读取 `lyrics/` 目录中的 `.lrc` 文件，文件名使用曲名或「曲名 - 艺人」；没有 LRC 时会尝试读取音乐 App 自带歌词并按比例近似对齐。LRC 目录每 5 秒自动重扫，不需要重启服务。
+不读取或展示歌词。媒体适配器为 BSD-3-Clause 许可，许可文本位于 `tools/mediaremote-adapter/LICENSE`（打包后的 App 内为 `licenses/MediaRemoteAdapter-LICENSE.txt`）。
 
 ## 长期使用建议
 

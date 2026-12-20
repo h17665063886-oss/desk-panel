@@ -492,7 +492,7 @@ export function startSync(opts = {}) {
         if (!b.alive) return false;
         lastOkAt = Date.now();
         const md = stats.media || null;
-        let sig = md ? [md.rev, md.playing ? 1 : 0, md.title, md.artist, md.dur, md.album, md.src].join('|') : 'none';
+        let sig = md ? [md.rev, md.playing ? 1 : 0, md.title, md.artist, md.dur, md.album, md.src, md.pname || ''].join('|') : 'none';
         if (md && md.playing && b.lastPushed && md.title) {
           const expect = b.lastPushed.pos + (Date.now() - b.lastPushed.at) / 1000;
           if (Math.abs((md.pos || 0) - expect) > 3) sig += '|seek' + Math.round(md.pos || 0);

@@ -38,6 +38,12 @@ done
 if [ -x "$ROOT/tools/mediactl" ]; then
   install -m 755 "$ROOT/tools/mediactl" "$APP_STAGE/tools/mediactl"
 fi
+if [ -d "$ROOT/tools/mediaremote-adapter" ]; then
+  /usr/bin/ditto "$ROOT/tools/mediaremote-adapter" "$APP_STAGE/tools/mediaremote-adapter"
+  if [ -f "$ROOT/tools/mediaremote-adapter/LICENSE" ]; then
+    install -m 644 "$ROOT/tools/mediaremote-adapter/LICENSE" "$APP_STAGE/licenses/MediaRemoteAdapter-LICENSE.txt"
+  fi
+fi
 install -m 755 "$ROOT/tools/resign-reminder.sh" "$APP_STAGE/tools/resign-reminder.sh"
 /usr/bin/ditto "$ROOT/lyrics" "$APP_STAGE/lyrics"
 install -m 644 "$ROOT/README.md" "$APP_STAGE/README.md"
