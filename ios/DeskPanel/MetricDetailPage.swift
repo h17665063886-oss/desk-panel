@@ -119,7 +119,7 @@ struct MetricDetailPage: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(kind.accentColor)
                 Spacer(minLength: 4)
-                Text(kind.historyUnit)
+                Text(summaryUnit)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(T.faint)
             }
@@ -150,23 +150,36 @@ struct MetricDetailPage: View {
     private var currentValueText: String {
         switch kind {
         case .cpu:
-            return String(format: "%.0f%%", stats?.cpu ?? 0)
+            return stats?.cpu.map { String(format: "%.0f%%", $0) } ?? "—"
         case .memory:
-            return String(format: "%.0f%%", stats?.mem?.pct ?? 0)
+            return stats?.mem?.pct.map { String(format: "%.0f%%", $0) } ?? "—"
         case .disk:
-            return String(format: "%.0f%%", stats?.disk?.pct ?? 0)
+            return stats?.disk?.total.map { String(format: "%.0f GB", $0 / 1_000_000_000) } ?? "—"
         case .network:
-            let n = stats?.net
-            return MetricFormat.rateText((n?.rx ?? 0) + (n?.tx ?? 0))
+            guard let n = stats?.net else { return "—" }
+            return MetricFormat.rateText((n.rx ?? 0) + (n.tx ?? 0))
         case .battery:
-            return "\(Int(stats?.battery?.pct ?? 0))%"
+            return stats?.battery?.pct.map { "\(Int($0))%" } ?? "—"
         case .chip:
             return shortChip
         }
     }
 
+    /// 详情页右上角显示的单位与「主页面卡片」保持一致（网络随速率动态切换）。
+    private var summaryUnit: String {
+        switch kind {
+        case .cpu, .memory, .battery: return "%"
+        case .disk: return "GB"
+        case .network:
+            let n = stats?.net
+            return MetricFormat.rateParts((n?.rx ?? 0) + (n?.tx ?? 0)).unit
+        case .chip: return "型号"
+        }
+    }
+
     private var shortChip: String {
-        let c = stats?.chip ?? "—"
+        let c = (stats?.chip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, c != "—" else { return "—" }
         if let r = c.range(of: "Apple ") { return String(c[r.upperBound...]) }
         return c.replacingOccurrences(of: "Apple", with: "")
     }
@@ -180,34 +193,39 @@ struct MetricDetailPage: View {
         case .cpu:
             return [("1 分钟负载", load1), ("5 / 15 分钟负载", "\(load5) / \(load15)")]
         case .memory:
-            let m = stats?.mem
-            let used = (m?.used ?? 0) / 1_073_741_824
-            let total = (m?.total ?? 0) / 1_073_741_824
-            return [("已用", String(format: "%.1f GB", used)), ("总量", String(format: "%.1f GB", total))]
-        case .disk:
-            let d = stats?.disk
+            guard let m = stats?.mem, let used = m.used, let total = m.total else {
+                return [("已用", "—"), ("总量", "—")]
+            }
             return [
-                ("已用", String(format: "%.0f GB", (d?.used ?? 0) / 1_000_000_000)),
-                ("剩余", String(format: "%.1f GB", (d?.avail ?? 0) / 1_000_000_000)),
-                ("总容量", String(format: "%.0f GB", (d?.total ?? 0) / 1_000_000_000)),
+                ("已用", String(format: "%.1f GB", used / 1_073_741_824)),
+                ("总量", String(format: "%.1f GB", total / 1_073_741_824)),
+            ]
+        case .disk:
+            guard let d = stats?.disk, let used = d.used, let avail = d.avail, let total = d.total, total > 0 else {
+                return [("已用", "—"), ("剩余", "—"), ("总容量", "—")]
+            }
+            return [
+                ("已用", String(format: "%.0f GB · %.0f%%", used / 1_000_000_000, (d.pct ?? (used / total * 100)))),
+                ("剩余", String(format: "%.1f GB", avail / 1_000_000_000)),
+                ("总容量", String(format: "%.0f GB", total / 1_000_000_000)),
             ]
         case .network:
-            let n = stats?.net
+            guard let n = stats?.net else { return [("下行", "—"), ("上行", "—")] }
             return [
-                ("下行", MetricFormat.rateText(n?.rx ?? 0)),
-                ("上行", MetricFormat.rateText(n?.tx ?? 0)),
+                ("下行", MetricFormat.rateText(n.rx ?? 0)),
+                ("上行", MetricFormat.rateText(n.tx ?? 0)),
             ]
         case .battery:
-            let b = stats?.battery
+            guard let b = stats?.battery else { return [("状态", "—"), ("电源", "—")] }
             return [
-                ("状态", b?.status ?? "—"),
-                ("电源", (b?.ac ?? false) ? "已接通电源" : "电池供电"),
+                ("状态", b.status ?? "—"),
+                ("电源", b.ac == nil ? "—" : ((b.ac ?? false) ? "已接通电源" : "电池供电")),
             ]
         case .chip:
-            let memGB = (stats?.mem?.total ?? 0) / 1_073_741_824
+            let memGB = stats?.mem?.total.map { String(format: "%.0f GB", $0 / 1_073_741_824) } ?? "—"
             return [
                 ("系统", "macOS \(stats?.osver ?? "—")"),
-                ("内存", String(format: "%.0f GB", memGB)),
+                ("内存", memGB),
                 ("负载 1/5/15 分", "\(load1) / \(load5) / \(load15)"),
             ]
         }
@@ -358,11 +376,16 @@ struct MetricDetailPage: View {
         switch kind {
         case .cpu: return "占用 CPU 的程序"
         case .memory: return "占用内存的程序"
-        case .disk: return "占用硬盘的应用"
+        case .disk: return "占用磁盘 I/O 的程序"
         case .network: return "占用网络的程序"
-        case .battery: return "影响电池续航的程序"
+        case .battery: return "影响电池续航的程序（实时能耗）"
         case .chip: return "芯片负载占用（按 CPU 使用率）"
         }
+    }
+
+    private var processIsFresh: Bool {
+        guard store.connected, let at = store.processes?.at, at > 0 else { return false }
+        return Date().timeIntervalSince1970 * 1000 - at < 15000
     }
 
     private var processCard: some View {
@@ -389,17 +412,23 @@ struct MetricDetailPage: View {
 
             Group {
                 if store.processes == nil {
-                    VStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取占用程序…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(T.dim)
+                    if store.connected {
+                        processLoading("正在读取占用程序…")
+                    } else {
+                        processEmpty("未连接 Mac", "连接恢复后会自动刷新活动监视器数据")
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !store.connected {
+                    processEmpty("未连接 Mac", "实时占用数据已暂停，连接恢复后自动刷新")
+                } else if !processIsFresh {
+                    processEmpty("实时数据已暂停", "超过 15 秒没有收到新的活动监视器采样，请稍候")
                 } else if info == nil {
                     processEmpty("暂无该数据的占用信息", "Mac 服务暂未提供或接口不可用")
                 } else if info?.available == false && items.isEmpty {
-                    processEmpty("暂时无法获取占用程序", info?.reason ?? "数据源暂时不可用")
+                    if let reason = info?.reason, reason.contains("正在采集") {
+                        processLoading(reason)
+                    } else {
+                        processEmpty("暂时无法获取占用程序", info?.reason ?? "数据源暂时不可用")
+                    }
                 } else if items.isEmpty {
                     processEmpty("当前没有占用记录", info?.reason ?? "没有程序占用该数据项")
                 } else {
@@ -445,6 +474,18 @@ struct MetricDetailPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func processLoading(_ text: String) -> some View {
+        VStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(T.dim)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func processRow(_ item: ProcessItem, maxValue: Double, unit: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
@@ -470,6 +511,12 @@ struct MetricDetailPage: View {
     private func processValueText(_ v: Double, unit: String) -> String {
         switch unit {
         case "%": return String(format: "%.1f%%", v)
+        case "KB/s":
+            if v >= 1024 { return String(format: "%.1f MB/s", v / 1024) }
+            return String(format: "%.1f KB/s", v)
+        case "mW":
+            if v >= 1000 { return String(format: "%.2f W", v / 1000) }
+            return String(format: "%.1f mW", v)
         case "MB":
             if v >= 1024 { return String(format: "%.2f GB", v / 1024) }
             return String(format: "%.0f MB", v)

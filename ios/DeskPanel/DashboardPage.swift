@@ -146,49 +146,65 @@ struct DashboardPage: View {
         switch i {
         case 0:
             // CPU 卡片只用折线图表达趋势，底部不再放百分比条。
-            StatCard(title: "CPU", value: String(format: "%.0f", store.stats?.cpu ?? 0), unit: "%", accent: T.blue) {
+            let cpu = store.stats?.cpu
+            StatCard(title: "CPU", value: cpu.map { String(format: "%.0f", $0) } ?? "—",
+                     unit: cpu == nil ? "" : "%", accent: T.blue) {
                 Sparkline(values: store.stats?.cpuHist ?? [], color: T.blue)
             }
         case 1:
-            let memPct = store.stats?.mem?.pct ?? 0
-            StatCard(title: "内存", value: String(format: "%.0f", memPct), unit: "%", accent: T.mauve, progress: memPct / 100) {
-                Text(String(format: "%.1f / %.0f GB",
-                            (store.stats?.mem?.used ?? 0) / 1_073_741_824,
-                            (store.stats?.mem?.total ?? 0) / 1_073_741_824))
+            let mem = store.stats?.mem
+            let memPct = mem?.pct
+            StatCard(title: "内存", value: memPct.map { String(format: "%.0f", $0) } ?? "—",
+                     unit: memPct == nil ? "" : "%", accent: T.mauve,
+                     progress: memPct.map { $0 / 100 }) {
+                Text(mem.map {
+                    String(format: "%.1f / %.0f GB", ($0.used ?? 0) / 1_073_741_824, ($0.total ?? 0) / 1_073_741_824)
+                } ?? "—")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             }
         case 2:
-            let diskPct = store.stats?.disk?.pct ?? 0
-            StatCard(title: "硬盘", value: String(format: "%.0f", (store.stats?.disk?.total ?? 0) / 1_000_000_000), unit: "GB", accent: T.peach, progress: diskPct / 100) {
-                Text(String(format: "已用 %.0f · 剩 %.1f GB",
-                            (store.stats?.disk?.used ?? 0) / 1_000_000_000,
-                            (store.stats?.disk?.avail ?? 0) / 1_000_000_000))
+            let disk = store.stats?.disk
+            let total = disk?.total
+            StatCard(title: "硬盘", value: total.map { String(format: "%.0f", $0 / 1_000_000_000) } ?? "—",
+                     unit: total == nil ? "" : "GB", accent: T.peach,
+                     progress: disk?.pct.map { $0 / 100 }) {
+                Text(disk.map {
+                    String(format: "已用 %.0f · 剩 %.1f GB",
+                           ($0.used ?? 0) / 1_000_000_000, ($0.avail ?? 0) / 1_000_000_000)
+                } ?? "—")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             }
         case 3:
-            let netBytes = (store.stats?.net?.rx ?? 0) + (store.stats?.net?.tx ?? 0)
-            let rate = MetricFormat.rateParts(netBytes)
+            let net = store.stats?.net
+            let rate = MetricFormat.rateParts((net?.rx ?? 0) + (net?.tx ?? 0))
             // 网络与 CPU 一致：只保留折线趋势，不显示底部进度条。
-            StatCard(title: "网络", value: rate.value, unit: rate.unit, accent: T.green) {
+            StatCard(title: "网络", value: net == nil ? "—" : rate.value,
+                     unit: net == nil ? "" : rate.unit, accent: T.green) {
                 Sparkline(values: store.stats?.netHist ?? [], color: T.green)
             }
         case 4:
             let batt = store.stats?.battery
-            StatCard(title: "电池", value: "\(Int(batt?.pct ?? 0))", unit: "%", accent: T.pink, progress: (batt?.pct ?? 0) / 100) {
-                Text(batt.map { ($0.ac ?? false) ? "已充满 · 外接电源" : ($0.status ?? "") } ?? "—")
+            let pct = batt?.pct
+            StatCard(title: "电池", value: pct.map { "\(Int($0))" } ?? "—",
+                     unit: pct == nil ? "" : "%", accent: T.pink,
+                     progress: pct.map { $0 / 100 }) {
+                Text(batt.map { ($0.ac ?? false) ? "已充满 · 外接电源" : ($0.status ?? "—") } ?? "—")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             }
         default:
             // 芯片卡片不再渲染 ProgressView（StatCard 在 progress == nil 时不显示进度条）。
             StatCard(title: "芯片", value: shortChip, unit: "", accent: T.sky) {
-                Text("macOS \(store.stats?.osver ?? "—") · \(Int(((store.stats?.mem?.total ?? 0) / 1_073_741_824).rounded())) GB")
+                Text(store.stats.map {
+                    "macOS \($0.osver ?? "—") · \(Int((($0.mem?.total ?? 0) / 1_073_741_824).rounded())) GB"
+                } ?? "—")
                     .font(.system(size: 12)).foregroundStyle(T.dim)
             }
         }
     }
 
     private var shortChip: String {
-        let c = store.stats?.chip ?? "—"
+        let c = (store.stats?.chip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, c != "—" else { return "—" }
         if let r = c.range(of: "Apple ") { return String(c[r.upperBound...]) }
         return c.replacingOccurrences(of: "Apple", with: "")
     }

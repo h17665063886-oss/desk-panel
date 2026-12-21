@@ -162,31 +162,10 @@ async function sampleBatt() {
 
 /* ---------- 分项占用列表（详情页使用） ---------- */
 const PROC_KINDS = ['cpu', 'memory', 'disk', 'network', 'battery', 'chip'];
-const APP_SIZE_EVERY = 5 * 60 * 1000;
-const appSizeCache = { at: 0, list: [], loading: false };
+const PROCINFO = path.join(__dirname, 'tools', 'procinfo');
 let procCache = { at: 0, data: null, pending: null };
-
-function refreshAppSizes() {
-  if (appSizeCache.loading || Date.now() - appSizeCache.at < APP_SIZE_EVERY) return;
-  appSizeCache.loading = true;
-  run('/usr/bin/du -sk /Applications/*.app "$HOME"/Applications/*.app 2>/dev/null', 90000)
-    .then((out) => {
-      const rows = [];
-      for (const line of String(out || '').split('\n')) {
-        const m = line.match(/^(\d+)\t(.+)$/);
-        if (!m) continue;
-        const kb = Number(m[1]);
-        const full = m[2].trim();
-        if (!Number.isFinite(kb) || !full.endsWith('.app')) continue;
-        rows.push({ name: path.basename(full, '.app'), kb });
-      }
-      rows.sort((a, b) => b.kb - a.kb);
-      appSizeCache.list = rows;
-      appSizeCache.at = Date.now();
-    })
-    .catch(() => {})
-    .finally(() => { appSizeCache.loading = false; });
-}
+let procPrev = new Map();
+let procPrevAt = 0;
 
 function topGrouped(rows, max = 8) {
   const map = new Map();
@@ -202,49 +181,70 @@ function topGrouped(rows, max = 8) {
 }
 
 async function sampleProcesses() {
-  const [psOut, netOut, pmOut] = await Promise.all([
-    runFile('/bin/ps', ['-axo', 'pid=,%cpu=,rss=,comm='], 4000),
+  const [infoOut, netOut] = await Promise.all([
+    runFile(PROCINFO, [], 4000),
     runFile('/usr/bin/nettop', ['-P', '-L', '1', '-x', '-n', '-J', 'bytes_in,bytes_out'], 3500),
-    runFile('/usr/bin/pmset', ['-g', 'assertions'], 3500),
   ]);
-
-  const processes = [];
-  for (const line of String(psOut || '').split('\n')) {
-    const m = line.match(/^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(.+?)\s*$/);
-    if (!m) continue;
-    const comm = m[4];
-    const name = comm.split('/').filter(Boolean).pop() || comm;
-    processes.push({ name, cpu: Number(m[2]) || 0, rssKB: Number(m[3]) || 0 });
-  }
-  const cpuItems = topGrouped(processes.map((p) => ({ name: p.name, value: p.cpu })));
-  const memItems = topGrouped(processes.map((p) => ({ name: p.name, value: p.rssKB / 1024 })));
-
-  const netItems = topGrouped(String(netOut || '').split('\n').flatMap((line) => {
-    const p = line.trim().split(',');
-    if (p.length < 3 || !p[0]) return [];
-    const m = p[0].match(/^(.*)\.(\d+)$/);
-    if (!m) return [];
-    const bytes = (Number(p[1]) || 0) + (Number(p[2]) || 0);
-    if (bytes <= 0) return [];
-    return [{ name: m[1], value: bytes / 1048576 }];
-  }));
-
-  const battMap = new Map();
-  for (const line of String(pmOut || '').split('\n')) {
-    const m = line.match(/^\s*pid\s+\d+\(([^)]+)\):/);
-    if (!m) continue;
-    battMap.set(m[1], (battMap.get(m[1]) || 0) + 1);
-  }
-  const battItems = Array.from(battMap, ([name, value]) => ({ id: name, name, value }))
-    .sort((a, b) => b.value - a.value)
-    .slice(0, 8);
-
-  refreshAppSizes();
-  const diskItems = appSizeCache.list.slice(0, 8).map((a) => ({
-    id: a.name, name: a.name, value: Math.round((a.kb / 1024) * 10) / 10,
-  }));
-
   const at = Date.now();
+  const dt = procPrevAt > 0 ? (at - procPrevAt) / 1000 : 0;
+
+  // procinfo 直接读取 libproc 的 proc_pid_rusage（与活动监视器同源）：
+  // pid, name, cpu_ns, phys_footprint_bytes, disk_read_bytes, disk_write_bytes, energy_nj, billed_energy, instructions
+  const nowMap = new Map();
+  for (const line of String(infoOut || '').split('\n')) {
+    const f = line.split('\t');
+    if (f.length < 8) continue;
+    const pid = Number(f[0]);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    nowMap.set(pid, {
+      name: f[1] || ('pid ' + pid),
+      cpuNs: Number(f[2]) || 0,
+      memBytes: Number(f[3]) || 0,
+      diskR: Number(f[4]) || 0,
+      diskW: Number(f[5]) || 0,
+      energy: Number(f[6]) || 0,
+      net: { rx: 0, tx: 0 },
+    });
+  }
+  if (!nowMap.size) throw new Error('procinfo unavailable');
+  for (const line of String(netOut || '').split('\n')) {
+    const p = line.trim().split(',');
+    if (p.length < 3 || !p[0]) continue;
+    const m = p[0].match(/^(.*)\.(\d+)$/);
+    if (!m) continue;
+    const row = nowMap.get(Number(m[2]));
+    if (!row) continue;
+    row.net.rx = Number(p[1]) || 0;
+    row.net.tx = Number(p[2]) || 0;
+  }
+
+  const baseline = procPrevAt === 0 || dt < 0.2;
+  const rates = [];
+  for (const [pid, row] of nowMap) {
+    const prev = procPrev.get(pid);
+    let cpu = 0, disk = 0, net = 0, energy = 0;
+    if (!baseline && prev) {
+      const dCpu = Math.max(0, row.cpuNs - prev.cpuNs);
+      const dDisk = Math.max(0, row.diskR - prev.diskR) + Math.max(0, row.diskW - prev.diskW);
+      const dNet = Math.max(0, row.net.rx - prev.net.rx) + Math.max(0, row.net.tx - prev.net.tx);
+      const dEnergy = Math.max(0, row.energy - prev.energy);
+      cpu = dCpu / 1e9 / dt * 100;          // %CPU（多核可超过 100）
+      disk = dDisk / 1024 / dt;             // KB/s（读 + 写）
+      net = dNet / 1024 / dt;               // KB/s（收 + 发）
+      energy = dEnergy / 1e6 / dt;          // mW（nJ/s ÷ 1e6）
+    }
+    rates.push({ name: row.name, memory: row.memBytes / 1048576, cpu, disk, net, energy });
+  }
+  procPrev = nowMap;
+  procPrevAt = at;
+
+  const cpuItems = baseline ? [] : topGrouped(rates.map((p) => ({ name: p.name, value: p.cpu })));
+  const memItems = topGrouped(rates.map((p) => ({ name: p.name, value: p.memory })));
+  const diskItems = baseline ? [] : topGrouped(rates.map((p) => ({ name: p.name, value: p.disk })));
+  const netItems = baseline ? [] : topGrouped(rates.map((p) => ({ name: p.name, value: p.net })));
+  const battItems = baseline ? [] : topGrouped(rates.map((p) => ({ name: p.name, value: p.energy })));
+  const waitReason = '正在采集活动监视器实时数据…';
+
   const mk = (title, unit, note, items, available = true, reason = '') => ({
     title, unit, note, items, available, reason, updatedAt: at,
   });
@@ -252,18 +252,18 @@ async function sampleProcesses() {
     rev: at,
     at,
     kinds: {
-      cpu: mk('占用 CPU 的程序', '%', '按当前进程 CPU 占用率排序', cpuItems, cpuItems.length > 0, cpuItems.length ? '' : '暂时没有读到进程 CPU 数据'),
-      memory: mk('占用内存的程序', 'MB', '按进程常驻内存（RSS）排序', memItems, memItems.length > 0, memItems.length ? '' : '暂时没有读到进程内存数据'),
-      disk: mk('占用硬盘的应用', 'MB', '按 Applications 中的应用包体积统计，5 分钟刷新一次', diskItems, appSizeCache.list.length > 0, appSizeCache.list.length ? '' : '正在统计应用体积…'),
-      network: mk('占用网络的程序', 'MB', '自进程启动以来累计收发流量，按总量排序', netItems, netItems.length > 0, netItems.length ? '' : '暂时没有读到进程网络数据'),
-      battery: mk('正在持有电源断言（影响电池续航）的程序', '项', '来自 pmset -g assertions，数值为断言数量', battItems, battItems.length > 0, battItems.length ? '' : '当前没有程序持有电源断言'),
-      chip: mk('芯片负载占用（按 CPU 使用率）', '%', '按当前进程 CPU 占用率排序，用于观察芯片负载', cpuItems, cpuItems.length > 0, cpuItems.length ? '' : '暂时没有读到芯片负载数据'),
+      cpu: mk('占用 CPU 的程序', '%', '活动监视器同源数据：proc_pid_rusage 的实时 CPU 使用率', cpuItems, !baseline, baseline ? waitReason : ''),
+      memory: mk('占用内存的程序', 'MB', '活动监视器同源数据：phys_footprint 实时内存占用', memItems, memItems.length > 0 || !baseline, memItems.length ? '' : (baseline ? waitReason : '当前没有读到进程内存占用')),
+      disk: mk('占用磁盘 I/O 的程序', 'KB/s', '活动监视器同源数据：proc_pid_rusage 实时读写速率（读 + 写）', diskItems, !baseline, baseline ? waitReason : ''),
+      network: mk('占用网络的程序', 'KB/s', '活动监视器同源数据：nettop 进程收发速率（收 + 发）', netItems, !baseline, baseline ? waitReason : ''),
+      battery: mk('影响电池续航的程序（实时能耗）', 'mW', '活动监视器同源数据：proc_pid_rusage 实时能耗', battItems, !baseline, baseline ? waitReason : ''),
+      chip: mk('芯片负载占用（按 CPU 使用率）', '%', '活动监视器同源数据：按进程 CPU 使用率观察芯片负载', cpuItems, !baseline, baseline ? waitReason : ''),
     },
   };
 }
 
 function getProcesses() {
-  if (procCache.data && Date.now() - procCache.at < 2500) return Promise.resolve(procCache.data);
+  if (procCache.data && Date.now() - procCache.at < 1500) return Promise.resolve(procCache.data);
   if (procCache.pending) return procCache.pending;
   procCache.pending = sampleProcesses()
     .then((data) => {
@@ -1815,8 +1815,6 @@ setInterval(scanPlaylists, 15000);
 setInterval(scanApps, 600000);
 setInterval(() => buildIcons(), 600000);
 setInterval(detectLanIp, 60000);
-setTimeout(refreshAppSizes, 800);
-setInterval(refreshAppSizes, APP_SIZE_EVERY);
 
 process.on('SIGTERM', () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 1000); });
 process.on('SIGINT', () => process.exit(0));

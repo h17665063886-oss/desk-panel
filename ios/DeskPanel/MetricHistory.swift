@@ -28,10 +28,10 @@ enum MetricKind: String, CaseIterable, Identifiable {
         switch self {
         case .cpu: return "CPU 使用率"
         case .memory: return "内存占用率"
-        case .disk: return "硬盘占用率"
+        case .disk: return "硬盘已用率"
         case .network: return "网络吞吐（收发合计）"
         case .battery: return "电池电量"
-        case .chip: return "芯片负载（CPU 使用率估算）"
+        case .chip: return "芯片负载（CPU 使用率）"
         }
     }
 }

@@ -243,9 +243,9 @@ export function startSync(opts = {}) {
       lastCtrlRev = ct.rev;
       lastCtrlPushAt = Date.now();
     }
-    if (Date.now() - lastProcsPushAt >= 5000) {
+    if (Date.now() - lastProcsPushAt >= 3000) {
       const pr = await getJSON(BASE + '/api/processes');
-      if (pr.rev !== lastProcsRev || Date.now() - lastProcsPushAt >= 5000) {
+      if (pr.rev !== lastProcsRev || Date.now() - lastProcsPushAt >= 3000) {
         await pushBlob('processes.json', pr, PROC_TMP);
         lastProcsRev = pr.rev;
         lastProcsPushAt = Date.now();
@@ -545,7 +545,7 @@ export function startSync(opts = {}) {
         const cv = await getJSON(BASE + '/api/covers');
         if (b.alive && cv.rev !== b.lastCoversRev && cv.rev > 0) { bridgeSend(b, { t: 'covers', d: cv }); b.lastCoversRev = cv.rev; }
       } catch (e) {}
-      if (now - (b.lastProcsAt || 0) >= 2500) {
+      if (now - (b.lastProcsAt || 0) >= 2000) {
         b.lastProcsAt = now;
         try {
           const pr = await getJSON(BASE + '/api/processes');

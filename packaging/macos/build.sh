@@ -32,7 +32,7 @@ install -m 644 "$ROOT/server.mjs" "$APP_STAGE/server.mjs"
 for file in usb-sync.mjs usbmux.mjs; do
   install -m 644 "$ROOT/tools/$file" "$APP_STAGE/tools/$file"
 done
-for bin in nowplaying brightness; do
+for bin in nowplaying brightness procinfo; do
   install -m 755 "$ROOT/tools/$bin" "$APP_STAGE/tools/$bin"
 done
 if [ -x "$ROOT/tools/mediactl" ]; then

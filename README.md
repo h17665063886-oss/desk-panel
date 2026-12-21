@@ -157,6 +157,7 @@ Mac 服务会回读系统的真实音量、亮度和静音状态，并至少每 
 │   ├── mediactl                # 常驻原生控制助手（CoreAudio 音量/静音 + DisplayServices 亮度）
 │   ├── mediactl.swift
 │   ├── brightness              # Mac 屏幕亮度读写工具（含 .swift 源码）
+│   ├── procinfo                # 活动监视器同源进程实时数据（libproc / proc_pid_rusage，含 .c 源码）
 │   ├── nowplaying              # 旧版 MediaRemote 读取工具（含 .swift 源码，兼容回退）
 │   └── mediaremote-adapter/    # 通用 MediaRemote 适配器（perl + framework）
 ├── ios/                        # SwiftUI iPhone App 工程、安装/重签脚本
@@ -250,7 +251,8 @@ rm -rf "/Applications/AXIOM 桌搭监控台.app"
 
 ## 详情页数据来源
 
-- `/api/processes` 由 Mac 服务端按需采集并缓存：CPU / 芯片取 `ps` 的进程 CPU 占用率；内存取进程 RSS；网络取 `nettop` 记录的进程累计收发流量；电池取 `pmset -g assertions` 的电源断言；硬盘取 `/Applications` 与 `~/Applications` 中应用包的占用体积（后台 5 分钟刷新一次）。磁盘统计首次可能需要十几秒，期间详情页显示「正在统计应用体积」。
+- `/api/processes` 由 Mac 服务端按需实时采集（缓存 1.5 秒），与 macOS 活动监视器同源：`tools/procinfo` 通过 `proc_pid_rusage` 读取 CPU 时间（换算为 `%CPU`）、`phys_footprint` 物理内存、磁盘读写字节、`ri_energy_nj` 能耗；网络用 `nettop` 的进程累计收发字节做差分。CPU、内存、磁盘 I/O、网络、能耗均按相邻两次采样时间差换算为实时速率（单位分别为 `%`、`MB`、`KB/s`、`KB/s`、`mW`）。首次采样用于建立基线，此时对应列表显示「正在采集活动监视器实时数据…」，下一次采样（约 2 秒后）即可显示实时值；数据线桥每 2 秒、文件桥每 3 秒同步一次，同一网络模式每秒轮询。
+- 六个入口的对应关系：CPU → 进程 `%CPU`；内存 → 进程 `phys_footprint`；硬盘 → 进程磁盘读写速率（读 + 写）；网络 → 进程收发速率（收 + 发）；电池 → 进程实时能耗 `mW`；芯片 → 芯片型号与系统负载，其详情中的负载曲线和占用列表使用处理器的 CPU 使用率，并在标题与说明中标注「按 CPU 使用率」。
 - iPhone 端历史曲线仅记录收到 Mac 数据时的时间段，每分钟一个点；网络历史单位为 KB/s，其余百分比指标为 0–100%。缺失的分钟留空，不会被补成 0。
 
 ## 长期使用建议
