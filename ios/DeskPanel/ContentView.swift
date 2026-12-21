@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var pageID: Int? = 0
     @State private var settledPage: Int = 0
     @State private var navOnRight = true
+    @State private var detailMetric: MetricKind?
     @Namespace private var navGlassNS
 
     // 滚动途中 scrollPosition 可能短暂为 nil，保留上一次落定页码，
@@ -51,6 +52,9 @@ struct ContentView: View {
             ConnectionSettingsView(store: store)
                 .preferredColorScheme(.dark)
         }
+        .fullScreenCover(item: $detailMetric) { kind in
+            MetricDetailPage(store: store, kind: kind) { detailMetric = nil }
+        }
         .tint(T.blue)
         .foregroundStyle(T.text)
     }
@@ -58,7 +62,7 @@ struct ContentView: View {
     @ViewBuilder
     private func pageView(_ i: Int) -> some View {
         switch i {
-        case 0: DashboardPage(store: store)
+        case 0: DashboardPage(store: store) { detailMetric = $0 }
         case 1: PlayerPage(store: store)
         default: ControlPage(store: store)
         }
@@ -125,6 +129,9 @@ struct ContentView: View {
             }
             if ProcessInfo.processInfo.arguments.contains("--settings") {
                 store.showConnSheet = true
+            }
+            for a in ProcessInfo.processInfo.arguments where a.hasPrefix("--detail=") {
+                detailMetric = MetricKind(rawValue: String(a.dropFirst(9)))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in

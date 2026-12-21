@@ -184,6 +184,30 @@ struct CoversFile: Decodable {
     var covers: [String: String]? = nil
 }
 
+// MARK: - 详情页：分项占用程序
+
+struct ProcessItem: Decodable, Identifiable, Equatable {
+    var name: String
+    var value: Double
+    var id: String { name }
+}
+
+struct ProcessKindData: Decodable {
+    var title: String? = nil
+    var unit: String? = nil
+    var note: String? = nil
+    var items: [ProcessItem]? = nil
+    var available: Bool? = nil
+    var reason: String? = nil
+    var updatedAt: Double? = nil
+}
+
+struct ProcessPayload: Decodable {
+    var rev: Int? = nil
+    var at: Double? = nil
+    var kinds: [String: ProcessKindData]? = nil
+}
+
 // MARK: - 连接方式 / 本机型号
 
 enum ConnMode: String {

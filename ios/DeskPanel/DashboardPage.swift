@@ -6,6 +6,7 @@ import UIKit
 struct DashboardPage: View {
     @ObservedObject var store: PanelStore
     @ObservedObject private var theme = ThemeManager.shared
+    var onSelect: (MetricKind) -> Void = { _ in }
 
     private var clock: (String, String) {
         let f = DateFormatter()
@@ -198,18 +199,32 @@ struct DashboardPage: View {
         let cardW = max(60, (width - 10) / 2)
         Grid(horizontalSpacing: 10, verticalSpacing: landscape ? 10 : 12) {
             GridRow {
-                cardView(0).frame(width: cardW, height: h)
-                cardView(1).frame(width: cardW, height: h)
+                cardButton(0).frame(width: cardW, height: h)
+                cardButton(1).frame(width: cardW, height: h)
             }
             GridRow {
-                cardView(2).frame(width: cardW, height: h)
-                cardView(3).frame(width: cardW, height: h)
+                cardButton(2).frame(width: cardW, height: h)
+                cardButton(3).frame(width: cardW, height: h)
             }
             GridRow {
-                cardView(4).frame(width: cardW, height: h)
-                cardView(5).frame(width: cardW, height: h)
+                cardButton(4).frame(width: cardW, height: h)
+                cardButton(5).frame(width: cardW, height: h)
             }
         }
         .frame(width: width, alignment: .leading)
+    }
+
+    private func cardButton(_ index: Int) -> some View {
+        let kind = MetricKind.allCases[index]
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onSelect(kind)
+        } label: {
+            cardView(index)
+        }
+        .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityHint("查看\(kind.title)详情与占用程序")
+        .accessibilityIdentifier("metricCard-\(kind.rawValue)")
     }
 }

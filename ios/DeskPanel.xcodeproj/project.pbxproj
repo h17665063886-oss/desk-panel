@@ -20,6 +20,8 @@
 		AA0000000000000000000113 /* PlayerPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000114 /* PlayerPage.swift */; };
 		AA0000000000000000000115 /* ControlPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000116 /* ControlPage.swift */; };
 		AA0000000000000000000117 /* AppsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000118 /* AppsPage.swift */; };
+		AA0000000000000000000119 /* MetricHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011A /* MetricHistory.swift */; };
+		AA000000000000000000011B /* MetricDetailPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011C /* MetricDetailPage.swift */; };
 		BB0000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000002 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +39,8 @@
 		AA0000000000000000000114 /* PlayerPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerPage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000116 /* ControlPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlPage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000118 /* AppsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsPage.swift; sourceTree = "<group>"; };
+		AA000000000000000000011A /* MetricHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricHistory.swift; sourceTree = "<group>"; };
+		AA000000000000000000011C /* MetricDetailPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricDetailPage.swift; sourceTree = "<group>"; };
 		AA0000000000000000000007 /* DeskPanel.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DeskPanel.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -76,6 +80,8 @@
 				AA0000000000000000000114 /* PlayerPage.swift */,
 				AA0000000000000000000116 /* ControlPage.swift */,
 				AA0000000000000000000118 /* AppsPage.swift */,
+				AA000000000000000000011A /* MetricHistory.swift */,
+				AA000000000000000000011C /* MetricDetailPage.swift */,
 				BB0000000000000000000002 /* Assets.xcassets */,
 			);
 			path = DeskPanel;
@@ -170,6 +176,8 @@
 				AA0000000000000000000113 /* PlayerPage.swift in Sources */,
 				AA0000000000000000000115 /* ControlPage.swift in Sources */,
 				AA0000000000000000000117 /* AppsPage.swift in Sources */,
+				AA0000000000000000000119 /* MetricHistory.swift in Sources */,
+				AA000000000000000000011B /* MetricDetailPage.swift in Sources */,
 				AA0000000000000000000001 /* DeskPanelApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

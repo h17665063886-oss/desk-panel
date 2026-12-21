@@ -160,6 +160,128 @@ async function sampleBatt() {
   };
 }
 
+/* ---------- 分项占用列表（详情页使用） ---------- */
+const PROC_KINDS = ['cpu', 'memory', 'disk', 'network', 'battery', 'chip'];
+const APP_SIZE_EVERY = 5 * 60 * 1000;
+const appSizeCache = { at: 0, list: [], loading: false };
+let procCache = { at: 0, data: null, pending: null };
+
+function refreshAppSizes() {
+  if (appSizeCache.loading || Date.now() - appSizeCache.at < APP_SIZE_EVERY) return;
+  appSizeCache.loading = true;
+  run('/usr/bin/du -sk /Applications/*.app "$HOME"/Applications/*.app 2>/dev/null', 90000)
+    .then((out) => {
+      const rows = [];
+      for (const line of String(out || '').split('\n')) {
+        const m = line.match(/^(\d+)\t(.+)$/);
+        if (!m) continue;
+        const kb = Number(m[1]);
+        const full = m[2].trim();
+        if (!Number.isFinite(kb) || !full.endsWith('.app')) continue;
+        rows.push({ name: path.basename(full, '.app'), kb });
+      }
+      rows.sort((a, b) => b.kb - a.kb);
+      appSizeCache.list = rows;
+      appSizeCache.at = Date.now();
+    })
+    .catch(() => {})
+    .finally(() => { appSizeCache.loading = false; });
+}
+
+function topGrouped(rows, max = 8) {
+  const map = new Map();
+  for (const r of rows) {
+    if (!r.name) continue;
+    map.set(r.name, (map.get(r.name) || 0) + r.value);
+  }
+  return Array.from(map, ([name, value]) => ({ name, value: Math.round(value * 10) / 10 }))
+    .filter((x) => x.value > 0)
+    .sort((a, b) => b.value - a.value)
+    .slice(0, max)
+    .map((x) => ({ id: x.name, name: x.name, value: x.value }));
+}
+
+async function sampleProcesses() {
+  const [psOut, netOut, pmOut] = await Promise.all([
+    runFile('/bin/ps', ['-axo', 'pid=,%cpu=,rss=,comm='], 4000),
+    runFile('/usr/bin/nettop', ['-P', '-L', '1', '-x', '-n', '-J', 'bytes_in,bytes_out'], 3500),
+    runFile('/usr/bin/pmset', ['-g', 'assertions'], 3500),
+  ]);
+
+  const processes = [];
+  for (const line of String(psOut || '').split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(.+?)\s*$/);
+    if (!m) continue;
+    const comm = m[4];
+    const name = comm.split('/').filter(Boolean).pop() || comm;
+    processes.push({ name, cpu: Number(m[2]) || 0, rssKB: Number(m[3]) || 0 });
+  }
+  const cpuItems = topGrouped(processes.map((p) => ({ name: p.name, value: p.cpu })));
+  const memItems = topGrouped(processes.map((p) => ({ name: p.name, value: p.rssKB / 1024 })));
+
+  const netItems = topGrouped(String(netOut || '').split('\n').flatMap((line) => {
+    const p = line.trim().split(',');
+    if (p.length < 3 || !p[0]) return [];
+    const m = p[0].match(/^(.*)\.(\d+)$/);
+    if (!m) return [];
+    const bytes = (Number(p[1]) || 0) + (Number(p[2]) || 0);
+    if (bytes <= 0) return [];
+    return [{ name: m[1], value: bytes / 1048576 }];
+  }));
+
+  const battMap = new Map();
+  for (const line of String(pmOut || '').split('\n')) {
+    const m = line.match(/^\s*pid\s+\d+\(([^)]+)\):/);
+    if (!m) continue;
+    battMap.set(m[1], (battMap.get(m[1]) || 0) + 1);
+  }
+  const battItems = Array.from(battMap, ([name, value]) => ({ id: name, name, value }))
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 8);
+
+  refreshAppSizes();
+  const diskItems = appSizeCache.list.slice(0, 8).map((a) => ({
+    id: a.name, name: a.name, value: Math.round((a.kb / 1024) * 10) / 10,
+  }));
+
+  const at = Date.now();
+  const mk = (title, unit, note, items, available = true, reason = '') => ({
+    title, unit, note, items, available, reason, updatedAt: at,
+  });
+  return {
+    rev: at,
+    at,
+    kinds: {
+      cpu: mk('占用 CPU 的程序', '%', '按当前进程 CPU 占用率排序', cpuItems, cpuItems.length > 0, cpuItems.length ? '' : '暂时没有读到进程 CPU 数据'),
+      memory: mk('占用内存的程序', 'MB', '按进程常驻内存（RSS）排序', memItems, memItems.length > 0, memItems.length ? '' : '暂时没有读到进程内存数据'),
+      disk: mk('占用硬盘的应用', 'MB', '按 Applications 中的应用包体积统计，5 分钟刷新一次', diskItems, appSizeCache.list.length > 0, appSizeCache.list.length ? '' : '正在统计应用体积…'),
+      network: mk('占用网络的程序', 'MB', '自进程启动以来累计收发流量，按总量排序', netItems, netItems.length > 0, netItems.length ? '' : '暂时没有读到进程网络数据'),
+      battery: mk('正在持有电源断言（影响电池续航）的程序', '项', '来自 pmset -g assertions，数值为断言数量', battItems, battItems.length > 0, battItems.length ? '' : '当前没有程序持有电源断言'),
+      chip: mk('芯片负载占用（按 CPU 使用率）', '%', '按当前进程 CPU 占用率排序，用于观察芯片负载', cpuItems, cpuItems.length > 0, cpuItems.length ? '' : '暂时没有读到芯片负载数据'),
+    },
+  };
+}
+
+function getProcesses() {
+  if (procCache.data && Date.now() - procCache.at < 2500) return Promise.resolve(procCache.data);
+  if (procCache.pending) return procCache.pending;
+  procCache.pending = sampleProcesses()
+    .then((data) => {
+      procCache = { at: Date.now(), data, pending: null };
+      return data;
+    })
+    .catch(() => {
+      procCache.pending = null;
+      const at = Date.now();
+      const empty = Object.fromEntries(PROC_KINDS.map((k) => [k, {
+        title: '占用程序', unit: '', note: '', items: [], available: false,
+        reason: '暂时无法读取占用程序列表', updatedAt: at,
+      }]));
+      return { rev: at, at, kinds: empty };
+    });
+  return procCache.pending;
+}
+
 /* ---------- media (MediaRemote bridge over the same local socket) ---------- */
 const NP = path.join(__dirname, 'tools', 'nowplaying');
 const ART_DIR = path.join(os.tmpdir(), 'deskpanel-art');
@@ -1513,6 +1635,18 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(body);
   }
+  if (u.pathname === '/api/processes') {
+    getProcesses()
+      .then((data) => {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(data));
+      })
+      .catch(() => {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'process sampling failed' }));
+      });
+    return;
+  }
   if (u.pathname === '/api/media') {
     const body = JSON.stringify({
       rev: mediaRev,
@@ -1681,6 +1815,8 @@ setInterval(scanPlaylists, 15000);
 setInterval(scanApps, 600000);
 setInterval(() => buildIcons(), 600000);
 setInterval(detectLanIp, 60000);
+setTimeout(refreshAppSizes, 800);
+setInterval(refreshAppSizes, APP_SIZE_EVERY);
 
 process.on('SIGTERM', () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 1000); });
 process.on('SIGINT', () => process.exit(0));

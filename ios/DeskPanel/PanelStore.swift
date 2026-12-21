@@ -11,6 +11,7 @@ private struct BridgeFrame<T: Decodable>: Decodable { var t: String?; var d: T? 
 @MainActor
 final class PanelStore: ObservableObject {
     @Published var stats: Stats?
+    @Published var processes: ProcessPayload?
     @Published var media: MediaInfo?
     @Published var apps: [AppItem] = []
     @Published var icons: [String: UIImage] = [:]
@@ -23,8 +24,11 @@ final class PanelStore: ObservableObject {
     @Published var lanIP: String = ""
     @Published var lanToken: String = ""
     @Published var showConnSheet: Bool = false
+    /// 手机本地历史曲线：24 小时窗口、1 分钟桶、zlib 压缩存储。
+    let history = MetricHistoryStore()
 
     private var timer: Timer?
+    private var lastHistoryAt: TimeInterval = 0
     private var lastArtKey = ""
     private var lastCoversRev = -1
     private var mediaFileStamp: Date?
@@ -198,6 +202,7 @@ final class PanelStore: ObservableObject {
         case "stats":
             if let f = try? dec.decode(BridgeFrame<Stats>.self, from: data), let s = f.d {
                 stats = s
+                recordHistory(s)
                 if let m = s.media { applyMedia(m) }
                 if let c = s.ctl, (c.rev ?? 0) >= (controls?.rev ?? -1) { controls = c }
                 if let a = s.media?.art, !a.isEmpty, a != lastMediaArt {
@@ -214,6 +219,10 @@ final class PanelStore: ObservableObject {
             if let f = try? dec.decode(BridgeFrame<MediaInfo>.self, from: data), let m = f.d { applyMedia(m) }
         case "playlist":
             if let f = try? dec.decode(BridgeFrame<Playlist>.self, from: data), let p = f.d { playlist = p }
+        case "processes":
+            if let f = try? dec.decode(BridgeFrame<ProcessPayload>.self, from: data), let p = f.d {
+                if (p.rev ?? -1) != (processes?.rev ?? -1) || processes == nil { processes = p }
+            }
         case "apps":
             if let f = try? dec.decode(BridgeFrame<AppsFile>.self, from: data), let a = f.d?.apps {
                 apps = a
@@ -255,6 +264,7 @@ final class PanelStore: ObservableObject {
 
         if let s: Stats = read("state.json", as: Stats.self), usbStateIsFresh(s) {
             stats = s
+            recordHistory(s)
             connected = true
             if let m = s.media { applyMedia(m) }
             if let c = s.ctl { controls = c }
@@ -295,6 +305,9 @@ final class PanelStore: ObservableObject {
             }
         }
         if let p: Playlist = read("playlist.json", as: Playlist.self) { playlist = p }
+        if let p: ProcessPayload = read("processes.json", as: ProcessPayload.self) {
+            if (p.rev ?? -1) != (processes?.rev ?? -1) || processes == nil { processes = p }
+        }
         if let c: CtlInfo = read("controls.json", as: CtlInfo.self) {
             // state.json 的 ctl 更新(rev 更大)时，不让旧的 controls.json 把它盖回去。
             if (c.rev ?? 0) >= (controls?.rev ?? -1) { controls = c }
@@ -414,6 +427,7 @@ final class PanelStore: ObservableObject {
             lanFails = 0
             connected = true
             stats = s
+            recordHistory(s)
             if let m = s.media { applyMedia(m) }
 
             let decoder = JSONDecoder()
@@ -455,6 +469,10 @@ final class PanelStore: ObservableObject {
                     icons = out
                 }
             }
+            if let d = await fetchLAN("/api/processes"), let p = try? decoder.decode(ProcessPayload.self, from: d) {
+                guard connMode == .lan, lanGen == gen else { return false }
+                if (p.rev ?? -1) != (processes?.rev ?? -1) || processes == nil { processes = p }
+            }
             await postDeviceIfNeeded()
             return true
         } catch {
@@ -463,6 +481,24 @@ final class PanelStore: ObservableObject {
             if lanFails >= 2 { connected = false }
             return false
         }
+    }
+
+    /// 最多每 5 秒喂给本地历史一次；同一分钟内的样本会在 MetricHistoryStore 里平均。
+    private func recordHistory(_ s: Stats) {
+        let now = Date().timeIntervalSince1970
+        guard now - lastHistoryAt >= 5 else { return }
+        lastHistoryAt = now
+        var values: [MetricKind: Double] = [:]
+        if let cpu = s.cpu {
+            values[.cpu] = cpu
+            values[.chip] = cpu
+        }
+        if let pct = s.mem?.pct { values[.memory] = pct }
+        if let pct = s.disk?.pct { values[.disk] = pct }
+        if let net = s.net { values[.network] = (net.rx ?? 0) + (net.tx ?? 0) }
+        if let pct = s.battery?.pct { values[.battery] = pct }
+        guard !values.isEmpty else { return }
+        history.ingest(values: values)
     }
 
     private func applyLanCovers(_ cv: CoversFile) {

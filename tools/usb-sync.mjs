@@ -66,7 +66,9 @@ export function startSync(opts = {}) {
   const CTRL_TMP = path.join(os.tmpdir(), 'deskpanel-controls.json');
   const COVERS_TMP = path.join(os.tmpdir(), 'deskpanel-covers.json');
   const DEVICE_TMP = path.join(os.tmpdir(), 'deskpanel-device.json');
+  const PROC_TMP = path.join(os.tmpdir(), 'deskpanel-processes.json');
   let lastPlRev = -1, lastAppsRev = -1, lastIconsRev = -1, lastCtrlRev = -1, lastCoversRev = -1;
+  let lastProcsRev = -1, lastProcsPushAt = 0;
   let lastCtrlPushAt = 0;
   const DEVICE_EVERY = Math.max(3000, Number(opts.deviceEvery || process.env.DEVICE_PULL_MS || 15000));
   let lastDeviceAt = 0;
@@ -240,6 +242,14 @@ export function startSync(opts = {}) {
       await pushBlob('controls.json', ct, CTRL_TMP);
       lastCtrlRev = ct.rev;
       lastCtrlPushAt = Date.now();
+    }
+    if (Date.now() - lastProcsPushAt >= 5000) {
+      const pr = await getJSON(BASE + '/api/processes');
+      if (pr.rev !== lastProcsRev || Date.now() - lastProcsPushAt >= 5000) {
+        await pushBlob('processes.json', pr, PROC_TMP);
+        lastProcsRev = pr.rev;
+        lastProcsPushAt = Date.now();
+      }
     }
   }
 
@@ -535,6 +545,16 @@ export function startSync(opts = {}) {
         const cv = await getJSON(BASE + '/api/covers');
         if (b.alive && cv.rev !== b.lastCoversRev && cv.rev > 0) { bridgeSend(b, { t: 'covers', d: cv }); b.lastCoversRev = cv.rev; }
       } catch (e) {}
+      if (now - (b.lastProcsAt || 0) >= 2500) {
+        b.lastProcsAt = now;
+        try {
+          const pr = await getJSON(BASE + '/api/processes');
+          if (b.alive && pr.rev !== b.lastProcsRev) {
+            bridgeSend(b, { t: 'processes', d: pr });
+            b.lastProcsRev = pr.rev;
+          }
+        } catch (e) {}
+      }
     }
     return b.alive;
   }
@@ -556,6 +576,7 @@ export function startSync(opts = {}) {
         sock, buf: '', decoder: new StringDecoder('utf8'), alive: true, hello: false,
         lastRxAt: Date.now(), lastPingAt: 0, pingSeq: 0, pendingPing: 0, pingSentAt: 0,
         lastCtrlRev: -1, lastCtrlSentAt: 0, lastStatsAt: 0, lastExtrasAt: 0,
+        lastProcsRev: -1, lastProcsAt: 0,
         lastSig: null, lastPushed: null,
         lastPlRev: -1, lastAppsRev: -1, lastIconsRev: -1, lastCoversRev: -1,
         cmdChain: Promise.resolve(), resolveHello: null, rttLogged: false,
