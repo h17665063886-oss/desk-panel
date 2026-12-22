@@ -31,6 +31,13 @@ struct MetricDetailPage: View {
     @ObservedObject private var theme = ThemeManager.shared
     let kind: MetricKind
     let onClose: () -> Void
+    @State private var processWaitTimedOut = false
+    @AppStorage("metricHistoryRange") private var rangeRaw = HistoryRange.day.rawValue
+
+    private var range: HistoryRange {
+        get { HistoryRange(rawValue: rangeRaw) ?? .day }
+        nonmutating set { rangeRaw = newValue.rawValue }
+    }
 
     private var stats: Stats? { store.stats }
 
@@ -46,24 +53,31 @@ struct MetricDetailPage: View {
                     if landscape {
                         GeometryReader { inner in
                             let leftW = max(250, inner.size.width * 0.43)
+                            let rightW = max(180, inner.size.width - leftW - 14)
+                            let gap: CGFloat = 12
+                            let columnH = max(inner.size.height, 0)
+                            let summaryH = min(max(126, columnH * 0.38), max(104, columnH - 130 - gap))
+                            let waveH = max(90, columnH - summaryH - gap)
                             HStack(alignment: .top, spacing: 14) {
-                                VStack(spacing: 12) {
+                                VStack(spacing: gap) {
                                     summaryCard
-                                        .frame(height: max(88, inner.size.height * 0.34))
+                                        .frame(width: leftW, height: summaryH, alignment: .topLeading)
                                     waveCard
+                                        .frame(width: leftW, height: waveH, alignment: .topLeading)
                                 }
-                                .frame(width: leftW)
+                                .frame(width: leftW, height: columnH, alignment: .top)
                                 processCard
+                                    .frame(width: rightW, height: columnH, alignment: .topLeading)
                             }
-                            .frame(width: inner.size.width, height: inner.size.height, alignment: .top)
+                            .frame(width: inner.size.width, height: columnH, alignment: .topLeading)
                         }
                         .frame(maxHeight: .infinity)
                     } else {
                         ScrollView {
                             VStack(spacing: 12) {
-                                summaryCard
+                                summaryCard.frame(height: 132)
                                 waveCard.frame(height: 210)
-                                processCard
+                                processCard.frame(height: 300)
                             }
                         }
                         .scrollIndicators(.hidden)
@@ -76,6 +90,18 @@ struct MetricDetailPage: View {
         }
         .preferredColorScheme(.dark)
         .accessibilityIdentifier("metricDetail-\(kind.rawValue)")
+        .onAppear {
+            for a in ProcessInfo.processInfo.arguments where a.hasPrefix("--range=") {
+                if let r = HistoryRange(rawValue: String(a.dropFirst(8))) { range = r }
+            }
+        }
+        .task(id: store.processes == nil) {
+            processWaitTimedOut = false
+            guard store.processes == nil else { return }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, store.processes == nil else { return }
+            processWaitTimedOut = true
+        }
     }
 
     // MARK: 顶栏
@@ -103,7 +129,7 @@ struct MetricDetailPage: View {
 
             Spacer(minLength: 6)
 
-            Label("本地历史 · 24 小时", systemImage: "clock.arrow.circlepath")
+            Label("本地历史 · \(range.label)", systemImage: "clock.arrow.circlepath")
                 .font(.system(size: 10.5))
                 .foregroundStyle(T.faint)
                 .lineLimit(1)
@@ -113,7 +139,7 @@ struct MetricDetailPage: View {
     // MARK: 当前值 / 基本信息
 
     private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Label(kind.title, systemImage: kind.systemImage)
                     .font(.system(size: 12, weight: .semibold))
@@ -129,7 +155,7 @@ struct MetricDetailPage: View {
                 .foregroundStyle(T.text)
                 .minimumScaleFactor(0.45)
                 .lineLimit(1)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 ForEach(Array(infoRows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {
                         Text(row.0).font(.system(size: 10)).foregroundStyle(T.dim)
@@ -142,7 +168,7 @@ struct MetricDetailPage: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel(20)
     }
@@ -150,23 +176,34 @@ struct MetricDetailPage: View {
     private var currentValueText: String {
         switch kind {
         case .cpu:
-            return stats?.cpu.map { String(format: "%.0f%%", $0) } ?? "—"
+            return stats?.cpu.map { String(format: "%.0f", $0) } ?? "—"
         case .memory:
-            return stats?.mem?.pct.map { String(format: "%.0f%%", $0) } ?? "—"
+            return stats?.mem?.pct.map { String(format: "%.0f", $0) } ?? "—"
         case .disk:
-            return stats?.disk?.total.map { String(format: "%.0f GB", $0 / 1_000_000_000) } ?? "—"
+            return stats?.disk?.total.map { String(format: "%.0f", $0 / 1_000_000_000) } ?? "—"
         case .network:
             guard let n = stats?.net else { return "—" }
-            return MetricFormat.rateText((n.rx ?? 0) + (n.tx ?? 0))
+            return MetricFormat.rateParts((n.rx ?? 0) + (n.tx ?? 0)).value
         case .battery:
-            return stats?.battery?.pct.map { "\(Int($0))%" } ?? "—"
+            return stats?.battery?.pct.map { "\(Int($0))" } ?? "—"
         case .chip:
             return shortChip
         }
     }
 
-    /// 详情页右上角显示的单位与「主页面卡片」保持一致（网络随速率动态切换）。
+    private var hasMetricValue: Bool {
+        switch kind {
+        case .cpu: return stats?.cpu != nil
+        case .memory: return stats?.mem?.pct != nil
+        case .disk: return (stats?.disk?.total ?? 0) > 0
+        case .network: return stats?.net != nil
+        case .battery: return stats?.battery?.pct != nil
+        case .chip: return shortChip != "—"
+        }
+    }
+
     private var summaryUnit: String {
+        guard hasMetricValue else { return "—" }
         switch kind {
         case .cpu, .memory, .battery: return "%"
         case .disk: return "GB"
@@ -223,8 +260,9 @@ struct MetricDetailPage: View {
             ]
         case .chip:
             let memGB = stats?.mem?.total.map { String(format: "%.0f GB", $0 / 1_073_741_824) } ?? "—"
+            let os = (stats?.osver ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return [
-                ("系统", "macOS \(stats?.osver ?? "—")"),
+                ("系统", os.isEmpty ? "—" : "macOS \(os)"),
                 ("内存", memGB),
                 ("负载 1/5/15 分", "\(load1) / \(load5) / \(load15)"),
             ]
@@ -234,7 +272,8 @@ struct MetricDetailPage: View {
     // MARK: 24 小时波形
 
     private var waveCard: some View {
-        let points = store.history.series(for: kind)
+        let now = Date()
+        let points = store.history.series(for: kind, range: range, now: now)
         let upper = yUpper(points)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
@@ -243,10 +282,30 @@ struct MetricDetailPage: View {
                     .foregroundStyle(T.text)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("24 小时 · 1 分钟/点")
-                    .font(.system(size: 9))
-                    .foregroundStyle(T.faint)
-                    .lineLimit(1)
+                Menu {
+                    ForEach(HistoryRange.allCases) { item in
+                        Button {
+                            range = item
+                        } label: {
+                            if item == range {
+                                Label(item.title, systemImage: "checkmark")
+                            } else {
+                                Text(item.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(range.title)
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(kind.accentColor)
+                    .frame(height: 22)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("historyRangePicker")
             }
 
             if points.count >= 2 {
@@ -271,14 +330,15 @@ struct MetricDetailPage: View {
                     .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 }
                 .chartLegend(.hidden)
+                .chartXScale(domain: now.addingTimeInterval(-range.seconds)...now)
                 .chartYScale(domain: 0...upper)
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .hour, count: 6)) { value in
+                    AxisMarks(values: .stride(by: range.axisStride.component, count: range.axisStride.count)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                             .foregroundStyle(T.overlay1.opacity(0.55))
                         AxisValueLabel {
                             if let d = value.as(Date.self) {
-                                Text(d, format: .dateTime.hour())
+                                Text(xAxisLabel(d))
                                     .font(.system(size: 8))
                                     .foregroundStyle(T.faint)
                             }
@@ -318,7 +378,7 @@ struct MetricDetailPage: View {
                     Text(points.isEmpty ? "正在积累历史数据" : "历史数据不足")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(T.dim)
-                    Text("手机每分钟记录 1 个采样点，最多保留 24 小时；仅记录收到电脑数据时的时间段。")
+                    Text("\(range.title)内\(points.isEmpty ? "暂无历史数据" : "只有 \(points.count) 个采样点")。每 5 秒记录一次，1 小时/24 小时使用分钟均值；仅记录收到电脑数据的时间段。")
                         .font(.system(size: 9))
                         .foregroundStyle(T.faint)
                         .multilineTextAlignment(.center)
@@ -330,9 +390,9 @@ struct MetricDetailPage: View {
 
             HStack(spacing: 4) {
                 Image(systemName: "internaldrive").font(.system(size: 8.5))
-                Text("手机本地压缩存储 \(max(1, store.history.storedBytes / 1024)) KB")
+                Text("手机本地压缩：\(storageText)")
                 Spacer(minLength: 2)
-                Text("约 17 KB 原始/24h")
+                Text(range.bucketDescription)
             }
             .font(.system(size: 8.5))
             .foregroundStyle(T.faint)
@@ -358,12 +418,23 @@ struct MetricDetailPage: View {
     }
 
     private func yAxisLabel(_ v: Double) -> String {
-        if kind == .network {
-            if v >= 1_048_576 { return String(format: "%.1fM", v / 1_048_576) }
-            if v >= 1024 { return String(format: "%.0fK", v / 1024) }
-            return String(format: "%.0f", v)
-        }
+        if kind == .network { return MetricFormat.rateText(v) }
         return String(format: "%.0f%%", v)
+    }
+
+    private func xAxisLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = range.timeFormat
+        return f.string(from: date)
+    }
+
+    private var storageText: String {
+        if store.history.latestError != nil { return "存储异常" }
+        let bytes = store.history.storedBytes
+        if bytes <= 0 { return "无历史" }
+        if bytes < 1024 { return "\(bytes) B" }
+        return String(format: "%.1f KB", Double(bytes) / 1024)
     }
 
     // MARK: 占用程序
@@ -391,7 +462,8 @@ struct MetricDetailPage: View {
     private var processCard: some View {
         let info = processInfo
         let items = info?.items ?? []
-        let unit = info?.unit ?? ""
+        let sourceUnit = info?.unit ?? ""
+        let unit = processDisplayUnit(sourceUnit, items: items)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(info?.title ?? defaultProcessTitle)
@@ -413,7 +485,11 @@ struct MetricDetailPage: View {
             Group {
                 if store.processes == nil {
                     if store.connected {
-                        processLoading("正在读取占用程序…")
+                        if processWaitTimedOut {
+                            processEmpty("暂时无法获取占用程序", "Mac 服务未返回活动监视器数据，请稍后重试")
+                        } else {
+                            processLoading("正在读取占用程序…")
+                        }
                     } else {
                         processEmpty("未连接 Mac", "连接恢复后会自动刷新活动监视器数据")
                     }
@@ -435,7 +511,8 @@ struct MetricDetailPage: View {
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(items) { item in
-                                processRow(item, maxValue: items.map(\.value).max() ?? 1, unit: unit)
+                                processRow(item, maxValue: items.map(\.value).max() ?? 1,
+                                           sourceUnit: sourceUnit, displayUnit: unit)
                             }
                         }
                         .padding(.vertical, 2)
@@ -486,7 +563,18 @@ struct MetricDetailPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func processRow(_ item: ProcessItem, maxValue: Double, unit: String) -> some View {
+    private func processDisplayUnit(_ sourceUnit: String, items: [ProcessItem]) -> String {
+        let maxValue = items.map(\.value).max() ?? 0
+        switch sourceUnit {
+        case "KB/s": return maxValue >= 1024 ? "MB/s" : "KB/s"
+        case "mW": return maxValue >= 1000 ? "W" : "mW"
+        case "MB": return maxValue >= 1024 ? "GB" : "MB"
+        default: return sourceUnit
+        }
+    }
+
+    private func processRow(_ item: ProcessItem, maxValue: Double,
+                            sourceUnit: String, displayUnit: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Text(item.name)
@@ -494,7 +582,7 @@ struct MetricDetailPage: View {
                     .foregroundStyle(T.text)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(processValueText(item.value, unit: unit))
+                Text(processValueText(item.value, sourceUnit: sourceUnit, displayUnit: displayUnit))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(T.text)
@@ -505,23 +593,19 @@ struct MetricDetailPage: View {
                 .frame(height: 3)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.name) \(processValueText(item.value, unit: unit))")
+        .accessibilityLabel("\(item.name) \(processValueText(item.value, sourceUnit: sourceUnit, displayUnit: displayUnit))")
     }
 
-    private func processValueText(_ v: Double, unit: String) -> String {
-        switch unit {
+    private func processValueText(_ v: Double, sourceUnit: String, displayUnit: String) -> String {
+        switch displayUnit {
         case "%": return String(format: "%.1f%%", v)
-        case "KB/s":
-            if v >= 1024 { return String(format: "%.1f MB/s", v / 1024) }
-            return String(format: "%.1f KB/s", v)
-        case "mW":
-            if v >= 1000 { return String(format: "%.2f W", v / 1000) }
-            return String(format: "%.1f mW", v)
-        case "MB":
-            if v >= 1024 { return String(format: "%.2f GB", v / 1024) }
-            return String(format: "%.0f MB", v)
-        case "项": return String(format: "%.0f 项", v)
-        default: return String(format: "%.1f %@", v, unit)
+        case "KB/s": return String(format: "%.1f KB/s", v)
+        case "MB/s": return String(format: "%.1f MB/s", v / 1024)
+        case "mW": return String(format: "%.1f mW", v)
+        case "W": return String(format: "%.2f W", v / 1000)
+        case "MB": return String(format: "%.0f MB", v)
+        case "GB": return String(format: "%.2f GB", v / 1024)
+        default: return String(format: "%.1f %@", v, displayUnit.isEmpty ? sourceUnit : displayUnit)
         }
     }
 

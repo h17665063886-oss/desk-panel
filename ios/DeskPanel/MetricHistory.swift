@@ -39,7 +39,59 @@ enum MetricKind: String, CaseIterable, Identifiable {
 struct HistoryPoint: Identifiable, Equatable {
     let time: Date
     let value: Double
-    var id: Int { Int(time.timeIntervalSince1970 / 60) }
+    var id: Double { time.timeIntervalSince1970 }
+}
+
+enum HistoryRange: String, CaseIterable, Identifiable {
+    case minute, fiveMinutes, hour, day
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .minute: return "1 分钟"
+        case .fiveMinutes: return "5 分钟"
+        case .hour: return "1 小时"
+        case .day: return "24 小时"
+        }
+    }
+
+    var title: String { "过去 " + label }
+
+    var seconds: TimeInterval {
+        switch self {
+        case .minute: return 60
+        case .fiveMinutes: return 5 * 60
+        case .hour: return 3600
+        case .day: return 24 * 3600
+        }
+    }
+
+    var bucketDescription: String {
+        switch self {
+        case .minute, .fiveMinutes: return "5 秒/点"
+        case .hour, .day: return "1 分钟/点"
+        }
+    }
+
+    var usesRecent: Bool { self == .minute || self == .fiveMinutes }
+
+    var axisStride: (component: Calendar.Component, count: Int) {
+        switch self {
+        case .minute: return (.second, 15)
+        case .fiveMinutes: return (.minute, 1)
+        case .hour: return (.minute, 15)
+        case .day: return (.hour, 6)
+        }
+    }
+
+    var timeFormat: String {
+        switch self {
+        case .minute, .fiveMinutes: return "mm:ss"
+        case .hour: return "HH:mm"
+        case .day: return "HH时"
+        }
+    }
 }
 
 // MARK: - 手机端历史存储（固定 24 小时窗口 · 1 分钟桶 · UInt16 量化 · zlib 压缩）
@@ -52,12 +104,17 @@ final class MetricHistoryStore: ObservableObject {
     static let sentinel: UInt16 = 65535
     static let headerBytes = 18
     static let rawBytes = headerBytes + windowMinutes * MetricKind.allCases.count * 2
+    static let recentMaxSamples = 180
+    static let recentMaxAge: TimeInterval = 15 * 60
+    static let recentHeaderBytes = 10
+    static let sampleBytes = 8 + MetricKind.allCases.count * 2
 
     @Published private(set) var revision = 0
     @Published private(set) var storedBytes = 0
     @Published private(set) var latestError: String?
 
     let fileURL: URL
+    private let recentURL: URL
     private var startMinute: Int64 = 0
     /// [指标][分钟槽]，65535 表示该分钟没有采样。
     private var buckets: [[UInt16]]
@@ -65,6 +122,7 @@ final class MetricHistoryStore: ObservableObject {
     private var sums = [Double](repeating: 0, count: MetricKind.allCases.count)
     private var counts = [Int](repeating: 0, count: MetricKind.allCases.count)
     private var hasSamples = false
+    private var recentSamples: [[UInt8]] = []
 
     init(fileURL: URL? = nil) {
         if let fileURL {
@@ -73,6 +131,7 @@ final class MetricHistoryStore: ObservableObject {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             self.fileURL = docs.appendingPathComponent("metrics-history.zlib")
         }
+        recentURL = self.fileURL.deletingLastPathComponent().appendingPathComponent("metrics-recent.zlib")
         let sentinel = Self.sentinel
         buckets = Array(
             repeating: Array(repeating: sentinel, count: Self.windowMinutes),
@@ -83,12 +142,9 @@ final class MetricHistoryStore: ObservableObject {
         currentMinute = minute
         if !loadStored() {
             _ = saveStored()
-        } else {
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: self.fileURL.path),
-               let size = attrs[.size] as? NSNumber {
-                storedBytes = size.intValue
-            }
         }
+        if !loadRecentStored() { _ = saveRecentStored() }
+        refreshStoredBytes()
     }
 
     /// 传入当前一轮的指标快照；缺失的指标不会写入 0。
@@ -115,27 +171,51 @@ final class MetricHistoryStore: ObservableObject {
             counts[i] += 1
             hasSamples = true
         }
+        recordRecent(values, at: at)
     }
 
     /// 读取按时间升序排列的可用点（自动跳过没有采样的分钟）。
-    func series(for kind: MetricKind, now: Date = Date()) -> [HistoryPoint] {
+    func series(for kind: MetricKind, range: HistoryRange = .day, now: Date = Date()) -> [HistoryPoint] {
         let i = Self.index(of: kind)
-        let nowMinute = Int64(now.timeIntervalSince1970) / Int64(Self.bucketSeconds)
+        let start = now.timeIntervalSince1970 - range.seconds
         var points: [HistoryPoint] = []
+
+        if range.usesRecent {
+            for sample in recentSamples {
+                guard sample.count == Self.sampleBytes else { continue }
+                let time = sample.time
+                guard time >= start, time <= now.timeIntervalSince1970 else { continue }
+                let q = sample.quantized[i]
+                guard q != Self.sentinel else { continue }
+                points.append(HistoryPoint(
+                    time: Date(timeIntervalSince1970: time),
+                    value: Self.dequantize(index: i, quantized: q)
+                ))
+            }
+            if let last = points.last {
+                let age = now.timeIntervalSince1970 - last.time.timeIntervalSince1970
+                if age > 0.2, age <= 12 {
+                    points.append(HistoryPoint(time: now, value: last.value))
+                }
+            }
+            return points
+        }
+
         guard startMinute > 0 else { return points }
+        let endMinute = Int64(now.timeIntervalSince1970) / Int64(Self.bucketSeconds)
         for slot in 0..<Self.windowMinutes {
             let minute = startMinute + Int64(slot)
-            if minute > nowMinute { break }
-            var q = buckets[i][slot]
-            if minute == currentMinute, counts[i] > 0 {
-                q = Self.quantize(index: i, value: sums[i] / Double(counts[i]))
-            }
+            if minute > endMinute { break }
+            if minute == currentMinute { continue }
+            let time = TimeInterval(minute * Int64(Self.bucketSeconds))
+            guard time >= start, time <= now.timeIntervalSince1970 else { continue }
+            let q = buckets[i][slot]
             guard q != Self.sentinel else { continue }
-            let value = Self.dequantize(index: i, quantized: q)
-            points.append(HistoryPoint(
-                time: Date(timeIntervalSince1970: TimeInterval(minute * Int64(Self.bucketSeconds))),
-                value: value
-            ))
+            points.append(HistoryPoint(time: Date(timeIntervalSince1970: time),
+                                       value: Self.dequantize(index: i, quantized: q)))
+        }
+        if counts[i] > 0 {
+            points.append(HistoryPoint(time: now, value: sums[i] / Double(counts[i])))
         }
         return points
     }
@@ -238,14 +318,118 @@ final class MetricHistoryStore: ObservableObject {
             let raw = makeRawData()
             let compressed = try (raw as NSData).compressed(using: .zlib) as Data
             try compressed.write(to: fileURL, options: .atomic)
-            storedBytes = compressed.count
             latestError = nil
             revision += 1
+            refreshStoredBytes()
             return true
         } catch {
             latestError = error.localizedDescription
             return false
         }
+    }
+
+    private func recordRecent(_ values: [MetricKind: Double], at: Date) {
+        guard !values.isEmpty else { return }
+        var q = [UInt16](repeating: Self.sentinel, count: MetricKind.allCases.count)
+        for (kind, raw) in values {
+            let i = Self.index(of: kind)
+            let v = kind == .network ? max(0, raw) : min(100, max(0, raw))
+            q[i] = Self.quantize(index: i, value: v)
+        }
+        var sample = [UInt8]()
+        appendLE(at.timeIntervalSince1970.bitPattern, to: &sample)
+        for value in q { appendLE(value, to: &sample) }
+        recentSamples.append(sample)
+        let cutoff = at.timeIntervalSince1970 - Self.recentMaxAge
+        recentSamples.removeAll { $0.time < cutoff }
+        if recentSamples.count > Self.recentMaxSamples {
+            recentSamples.removeFirst(recentSamples.count - Self.recentMaxSamples)
+        }
+        _ = saveRecentStored()
+    }
+
+    private func makeRecentData() -> Data {
+        var bytes: [UInt8] = [0x41, 0x58, 0x52, 0x31, 1, UInt8(MetricKind.allCases.count), 0, 0]
+        appendLE(UInt16(recentSamples.count), to: &bytes)
+        for sample in recentSamples { bytes.append(contentsOf: sample) }
+        return Data(bytes)
+    }
+
+    private func loadRecentStored() -> Bool {
+        guard let compressed = try? Data(contentsOf: recentURL), !compressed.isEmpty,
+              let rawNS = try? (compressed as NSData).decompressed(using: .zlib) as NSData else {
+            return false
+        }
+        let bytes = [UInt8](rawNS as Data)
+        guard bytes.count >= Self.recentHeaderBytes,
+              bytes[0] == 0x41, bytes[1] == 0x58, bytes[2] == 0x52, bytes[3] == 0x31,
+              bytes[4] == 1, bytes[5] == UInt8(MetricKind.allCases.count) else { return false }
+        var offset = 8
+        guard let count = readLE(UInt16.self, from: bytes, at: &offset),
+              count <= UInt16(Self.recentMaxSamples),
+              bytes.count == Self.recentHeaderBytes + Int(count) * Self.sampleBytes else { return false }
+        var loaded: [[UInt8]] = []
+        for _ in 0..<Int(count) {
+            guard let timeBits = readLE(UInt64.self, from: bytes, at: &offset) else { return false }
+            let time = Double(bitPattern: timeBits)
+            let cutoff = Date().timeIntervalSince1970 - Self.recentMaxAge
+            guard time >= cutoff else {
+                offset += MetricKind.allCases.count * 2
+                continue
+            }
+            var sample = [UInt8]()
+            appendLE(timeBits, to: &sample)
+            for _ in 0..<MetricKind.allCases.count {
+                guard let q = readLE(UInt16.self, from: bytes, at: &offset) else { return false }
+                appendLE(q, to: &sample)
+            }
+            loaded.append(sample)
+        }
+        recentSamples = loaded
+        return true
+    }
+
+    @discardableResult
+    private func saveRecentStored() -> Bool {
+        do {
+            let compressed = try (makeRecentData() as NSData).compressed(using: .zlib) as Data
+            try compressed.write(to: recentURL, options: .atomic)
+            latestError = nil
+            refreshStoredBytes()
+            return true
+        } catch {
+            latestError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func refreshStoredBytes() {
+        var total = 0
+        for url in [fileURL, recentURL] {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? NSNumber { total += size.intValue }
+        }
+        storedBytes = total
+    }
+}
+
+private extension Array where Element == UInt8 {
+    var time: TimeInterval {
+        guard count >= 8 else { return 0 }
+        var t: UInt64 = 0
+        for i in 0..<8 { t |= UInt64(self[i]) << UInt64(i * 8) }
+        return Double(bitPattern: t)
+    }
+
+    var quantized: [UInt16] {
+        guard count >= 8 else { return [] }
+        var out: [UInt16] = []
+        let n = (count - 8) / 2
+        for i in 0..<n {
+            let o = 8 + i * 2
+            out.append(UInt16(self[o]) | UInt16(self[o + 1]) << 8)
+        }
+        return out
     }
 }
 
