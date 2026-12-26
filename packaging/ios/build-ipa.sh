@@ -5,7 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${VERSION:-2.1.0}"
+VERSION="${VERSION:-2.1.1}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 IPA_NAME="AXIOM-DeskPanel-iOS-${VERSION}-unsigned.ipa"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${VERSION:-2.1.0}"
+VERSION="${VERSION:-2.1.1}"
 ARCH="arm64"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 NODE_BIN="${NODE_BIN:-$(command -v node || true)}"

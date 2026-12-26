@@ -2,7 +2,7 @@
 
 `AXIOM 桌搭监控台.app` 是 AXIOM 桌搭小屏项目的 Mac 桌面入口：启动后直接打开主窗口首页，展示本机实时状态（CPU / 内存 / 硬盘 / 电池、已登记 iPhone、局域网开关、自启动与工具入口），同时在菜单栏提供轻量控制（探测本机服务 `http://127.0.0.1:8787/healthz`、启停本机服务、管理自启动 LaunchAgent），并可选开启同一网络连接。仓库不再提供网页版控制台；它本身不采样、不监听端口，真正的服务仍然由仓库根目录的 `server.mjs`（Node）提供。
 
-- 应用版本占位：`2.1.0`
+- 应用版本占位：`2.1.1`
 - Bundle ID：`com.juzhi.deskpanel.mac`
 - 最低系统：macOS 13.0（MenuBarExtra），仅 Apple Silicon（arm64）
 - 形态：前台桌面 App（Dock 图标、Cmd+Tab 条目、Stage Manager 独立舞台与焦点）+ 菜单栏常驻 + 主窗口首页；关闭主窗口后菜单栏继续运行，菜单栏图标为 SF Symbol `bolt.horizontal.circle.fill`
@@ -103,7 +103,7 @@ AXIOM 桌搭监控台.app/
 
 | 字段 | 说明 |
 | --- | --- |
-| `app_version` | `CFBundleShortVersionString`（当前占位 `2.1.0`） |
+| `app_version` | `CFBundleShortVersionString`（当前占位 `2.1.1`） |
 | `bundle_path` | `Bundle.main.bundlePath` |
 | `bundle_executable` | 主可执行文件绝对路径 |
 | `uid` | 当前用户 uid |
@@ -127,7 +127,7 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `VERSION` | `2.1.0` | 写入 `CFBundleShortVersionString` 与 DMG 文件名 |
+| `VERSION` | `2.1.1` | 写入 `CFBundleShortVersionString` 与 DMG 文件名 |
 | `NODE_BIN` | `command -v node` | 必须是 arm64；脚本校验 `process.arch` |
 | `OUT_DIR` | `<repo>/dist` | DMG 输出目录（不存在会创建） |
 | `ARCH` | `arm64` | 目前只支持 arm64（其它值会直接报错） |
@@ -148,7 +148,7 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
 
 ## 安装与 Gatekeeper
 
-1. 双击打开 `AXIOM-DeskPanel-macOS-arm64-2.1.0.dmg`，把 **AXIOM 桌搭监控台.app** 拖到 **Applications**。
+1. 双击打开 `AXIOM-DeskPanel-macOS-arm64-2.1.1.dmg`，把 **AXIOM 桌搭监控台.app** 拖到 **Applications**。
 2. 本应用是 **ad-hoc 签名、未做 Apple Developer ID 签名与公证**。首次打开若被 Gatekeeper 拦住：
    - 在“应用程序”里右键点 App → **打开** → 再点“打开”；或
    - 终端执行：
@@ -169,4 +169,4 @@ NODE_BIN=/path/to/arm64/node OUT_DIR=/tmp/axiom-dmg-test bash packaging/macos/bu
 - `/Library/LaunchAgents` 下的系统级 plist 只读检测；移除它需要管理员权限，App 不主动提权。
 - App 自管子进程在 App 被强杀或崩溃后可能遗留（见上文说明）。
 - 没有登录时启动、自动更新或通知中心提醒；这些不在本版本范围内。
-- 版本号为占位 `2.1.0`。
+- 版本号为占位 `2.1.1`。

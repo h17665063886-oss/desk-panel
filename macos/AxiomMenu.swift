@@ -51,7 +51,7 @@ enum Axiom {
     static var serverPath: String { serviceDir + "/server.mjs" }
 
     static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.1"
     }
 }
 
